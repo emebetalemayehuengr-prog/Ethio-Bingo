@@ -109,7 +109,7 @@ const LEGACY_DEPRECATED_AUTH_REMEMBER_PASSWORD_STORAGE_KEY = "ethio_bingo_auth_r
 const DEPRECATED_AUTH_PASSWORD_STORAGE_KEY = "40bingo_auth_password";
 const LEGACY_DEPRECATED_AUTH_PASSWORD_STORAGE_KEY = "ethio_bingo_auth_password";
 const APP_BACK_GUARD_STATE_KEY = "__40bingo_back_guard";
-const CASINO_ENABLED = false;
+const CASINO_ENABLED = true;
 const NOTICE_TIMEOUT_MS = 4500;
 const CARD_RECHARGE_LABEL_TIMEOUT_MS = 2500;
 const SESSION_SHARE_SERVICE_PARAM = "service";
@@ -183,7 +183,7 @@ const services: Array<{ view: ServiceView; label: string }> = [
   { view: "contact", label: "Contact" },
 ];
 
-const mobileNavViews: ServiceView[] = ["home", "stakes", "game", "wallet", "history"];
+const mobileNavViews: ServiceView[] = ["home", "stakes", "game", "casino", "wallet", "history"];
 const drawerMenuViews: ServiceView[] = ["stakes", "how", "contact"];
 
 const HOW_TO_PLAY_AMHARIC_STEPS = [
@@ -224,6 +224,12 @@ function renderMobileNavIcon(view: ServiceView) {
       return (
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M12 2a6 6 0 0 0-6 6c0 3.2 2.5 5.2 4.7 7 1.1.9 2.3 1.8 3.3 2.9 1-1.1 2.2-2 3.3-2.9 2.2-1.8 4.7-3.8 4.7-7a6 6 0 0 0-6-6zM12 7.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6z" />
+        </svg>
+      );
+    case "casino":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm0 10c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4z" />
         </svg>
       );
     case "wallet":
