@@ -639,20 +639,17 @@ export function JuicyFruitsGame({ game, onRoundComplete, onBack, onGoHome }: Pro
         }}
       />
 
-      {/* Brief Splash Preloader (styled cleanly as 40bingo Originals) */}
+      {/* Brief Splash Preloader using official Juicy Fruits Sunshine Rich artwork */}
       {showSplash && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[linear-gradient(160deg,#1b4157,#0c2233_65%,#071521)] p-6 text-white">
-          <div className="grid grid-cols-3 gap-1.5 mb-8 opacity-95">
-            {["4", "0", "★", "B", "I", "N", "G", "O", "!"].map((ch, idx) => (
-              <span
-                key={idx}
-                className="h-12 w-12 rounded-xl bg-white text-[#0f293b] text-2xl font-black flex items-center justify-center shadow-lg"
-              >
-                {ch}
-              </span>
-            ))}
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_38%,#2f1308_0%,#090826_55%,#040414_100%)] p-6 text-white">
+          <div className="w-56 h-56 rounded-2xl overflow-hidden shadow-[0_0_40px_rgba(249,115,22,0.45)] border border-amber-400/35 mb-6 bg-[#060922]">
+            <img
+              src="/assets/aistudio/image_8bae4039.png"
+              alt="Juicy Fruits Sunshine Rich"
+              className="w-full h-full object-cover"
+            />
           </div>
-          <div className="text-center mb-6">
+          <div className="text-center mb-5">
             <div className="text-xl font-black text-[#fef08a] tracking-wide">
               Juicy Fruits Sunshine Rich
             </div>

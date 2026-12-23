@@ -383,60 +383,13 @@ export function PlinkoArtwork({ className = "w-full h-full" }: ArtworkProps) {
 
 export function JuicyFruitsArtwork({ className = "w-full h-full" }: ArtworkProps) {
   return (
-    <svg viewBox="0 0 320 200" className={className} aria-hidden="true" preserveAspectRatio="xMidYMid slice">
-      <defs>
-        <linearGradient id="jfa-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#070d2e" />
-          <stop offset="55%" stopColor="#0d1847" />
-          <stop offset="100%" stopColor="#080c24" />
-        </linearGradient>
-        <radialGradient id="jfa-sun" cx="50%" cy="42%" r="45%">
-          <stop offset="0%" stopColor="#fef9c3" stopOpacity="0.95" />
-          <stop offset="35%" stopColor="#f97316" stopOpacity="0.65" />
-          <stop offset="100%" stopColor="#0d1847" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id="jfa-gold" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#fef08a" />
-          <stop offset="50%" stopColor="#f59e0b" />
-          <stop offset="100%" stopColor="#b45309" />
-        </linearGradient>
-      </defs>
-      <rect width="320" height="200" fill="url(#jfa-sky)" />
-      <rect width="320" height="200" fill="url(#jfa-sun)" />
-      {/* Starry bokeh */}
-      {[[32, 24], [86, 18], [244, 22], [286, 48], [28, 162], [292, 166], [190, 14]].map(([cx, cy], i) => (
-        <circle key={i} cx={cx} cy={cy} r={i % 2 === 0 ? 1.5 : 1} fill="#e0e7ff" opacity="0.55" />
-      ))}
-      {/* Gold 5x3 reel frame */}
-      <rect x="26" y="64" width="268" height="114" rx="12" fill="#060c26" stroke="url(#jfa-gold)" strokeWidth="3.2" />
-      {[78, 132, 186, 240].map((x) => (
-        <line key={x} x1={x} y1="67" x2={x} y2="175" stroke="#1e3a8a" strokeWidth="1.2" opacity="0.65" />
-      ))}
-      {/* Featured center icons */}
-      <rect x="139" y="101" width="40" height="40" rx="9" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="2" />
-      <polygon points="159,107 163,117 173,118 165,125 168,135 159,129 150,135 153,125 145,118 155,117" fill="#facc15" stroke="#be123c" strokeWidth="1.2" />
-      {/* Red 7 left */}
-      <text x="52" y="136" textAnchor="middle" fill="#ef4444" fontSize="34" fontWeight="900" fontStyle="italic" stroke="#fef08a" strokeWidth="1.8" style={{ paintOrder: "stroke" }}>7</text>
-      {/* BAR right */}
-      <rect x="247" y="110" width="40" height="22" rx="5" fill="#312e81" stroke="#facc15" strokeWidth="2" />
-      <text x="267" y="125" textAnchor="middle" fill="#fde047" fontSize="11" fontWeight="900">BAR</text>
-      {/* Glossy fruits */}
-      <circle cx="105" cy="92" r="14" fill="#f97316" />
-      <circle cx="105" cy="148" r="13" fill="#c026d3" />
-      <circle cx="213" cy="92" r="14" fill="#e11d48" />
-      <circle cx="213" cy="148" r="13" fill="#facc15" />
-      <circle cx="52" cy="90" r="12" fill="#16a34a" />
-      <circle cx="267" cy="152" r="12" fill="#16a34a" />
-      <circle cx="159" cy="84" r="10" fill="#fb923c" />
-      <circle cx="159" cy="157" r="10" fill="#a855f7" />
-      {/* Title banner */}
-      <text x="108" y="54" textAnchor="middle" fill="#ef4444" fontSize="32" fontWeight="900" stroke="#fef08a" strokeWidth="2.6" style={{ paintOrder: "stroke", filter: "drop-shadow(0 2px 6px rgba(0,0,0,0.75))" }}>
-        Juicy
-      </text>
-      <text x="218" y="54" textAnchor="middle" fill="#fbbf24" fontSize="19" fontWeight="900" fontStyle="italic" stroke="#7c2d12" strokeWidth="2" style={{ paintOrder: "stroke" }}>
-        Sunshine Rich
-      </text>
-    </svg>
+    <img
+      src="/assets/aistudio/image_8bae4039.png"
+      alt="Juicy Fruits Sunshine Rich"
+      className={`${className} object-cover object-center bg-[#060922]`}
+      loading="eager"
+      decoding="async"
+    />
   );
 }
 
