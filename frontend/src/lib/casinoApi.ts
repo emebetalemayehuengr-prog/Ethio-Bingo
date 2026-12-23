@@ -315,9 +315,16 @@ const isSameOriginHost = (() => {
   );
 })();
 
+const runtimeApiBase =
+  typeof window !== "undefined"
+    ? (window as Window & { __RUNTIME_CONFIG__?: { API_BASE?: string } }).__RUNTIME_CONFIG__?.API_BASE?.trim()
+    : undefined;
+const normalizedRuntimeApiBase = runtimeApiBase ? runtimeApiBase.replace(/\/+$/, "") : "";
+
 const API_BASE = isSameOriginHost
   ? ""
-  : ((import.meta.env.VITE_API_BASE as string | undefined)?.trim().replace(/\/+$/, "") || "");
+  : normalizedRuntimeApiBase ||
+    ((import.meta.env.VITE_API_BASE as string | undefined)?.trim().replace(/\/+$/, "") || "");
 
 async function casinoRequest<T>(
   path: string,

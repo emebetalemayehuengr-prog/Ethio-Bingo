@@ -53,7 +53,7 @@ import type {
   Wallet,
   WithdrawTicket,
 } from "./types";
-import { ArrowLeft, Wallet as WalletIcon } from "lucide-react";
+import { ArrowLeft, Plus, User, Wallet as WalletIcon } from "lucide-react";
 import DepositModalContent from "./components/modals/DepositModalContent";
 import { WalletProvider } from "./hooks/useWallet";
 import { casinoApi, DEFAULT_CASINO_GAMES } from "./lib/casinoApi";
@@ -1427,6 +1427,7 @@ export default function App() {
   const [casinoTapMode, setCasinoTapMode] = useState(false);
   const [activeCasinoCardId, setActiveCasinoCardId] = useState<string | null>(null);
   const [activeCasinoGameId, setActiveCasinoGameId] = useState<string | null>(null);
+  const [casinoLobbyFilter, setCasinoLobbyFilter] = useState<string>("All");
   const [casinoGames, setCasinoGames] = useState<CasinoGame[]>(DEFAULT_CASINO_GAMES);
   const [casinoHistory, setCasinoHistory] = useState<CasinoRoundLog[]>([]);
   const [casinoCatalogNotice, setCasinoCatalogNotice] = useState("");
@@ -2352,9 +2353,19 @@ export default function App() {
             setMethodCode((prev) => (methods.some((method) => method.code === prev) ? prev : methods[0].code));
           }
         } else {
-          console.error("[app] Dashboard fetch failed", dashResult.reason);
-          if (getAuthToken() && (!dashboard || !stakeOptionsForRender.length)) {
-            setError("Unable to refresh rooms. Check your connection and try again.");
+          const reason = dashResult.reason;
+          const isAuthExpired =
+            (isApiRequestError(reason) && reason.status === 401) ||
+            (reason instanceof Error && /session expired|authentication required|invalid token/i.test(reason.message));
+          if (isAuthExpired) {
+            clearAuthToken();
+            setProfile(null);
+            setDashboard(null);
+          } else {
+            console.error("[app] Dashboard fetch failed", reason);
+            if (getAuthToken() && (!dashboard || !stakeOptionsForRender.length)) {
+              setError("Unable to refresh rooms. Check your connection and try again.");
+            }
           }
         }
 
@@ -4445,64 +4456,149 @@ export default function App() {
             </nav>
           </aside>
 
-          <header ref={topHeaderRef} className="top-header !bg-[#0B1221]/92 dark:!bg-[#0B1221]/92 !border-b !border-[#1E2C49]">
-            <div className="top-strip !max-w-5xl !mx-auto">
-              <div className="flex items-center gap-2 min-w-0">
-                {service === "casino" && (
+          <header
+            ref={topHeaderRef}
+            className={`top-header !bg-[#0B1221]/95 dark:!bg-[#0B1221]/95 !border-b !border-[#1E2C49] ${
+              service === "home" || (service === "casino" && !activeCasinoGame) ? "!px-0 !pb-0" : ""
+            }`}
+          >
+            {service === "home" || (service === "casino" && !activeCasinoGame) ? (
+              <div className="max-w-5xl mx-auto px-2.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-1.5 sm:gap-2 flex-nowrap">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  {service === "casino" && (
+                    <button
+                      type="button"
+                      aria-label="Back to Home"
+                      onClick={() => openService("home")}
+                      className="h-9 w-7 sm:w-8 shrink-0 text-slate-200 flex items-center justify-center hover:text-[#F5B82E] transition"
+                    >
+                      <ArrowLeft className="h-5 w-5" />
+                    </button>
+                  )}
+                  <button
+                    className="inline-flex items-center gap-2 min-w-0 focus:outline-none"
+                    type="button"
+                    aria-expanded={drawerOpen}
+                    aria-controls="app-side-drawer"
+                    aria-label="Open menu"
+                    onClick={() => setDrawerOpen((state) => !state)}
+                  >
+                    <img
+                      src="/brand/40bingo-logo.svg"
+                      alt="40bingo logo"
+                      className={`${
+                        service === "casino" ? "h-8 w-8 sm:h-10 sm:w-10" : "h-10 w-10 sm:h-11 sm:w-11"
+                      } rounded-xl shrink-0 shadow-[0_0_16px_rgba(124,58,237,0.35)]`}
+                    />
+                    {service === "casino" && (
+                      <span className="text-[15px] sm:text-lg font-extrabold text-white leading-tight truncate">
+                        Casino Games
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  <div className="inline-flex items-center rounded-xl border border-[#263659] bg-[#131D33] p-1 pl-2 sm:pl-3 gap-1.5 sm:gap-2 shadow-sm">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWalletTab("deposit");
+                        openService("wallet");
+                      }}
+                      className="text-[11px] sm:text-sm font-black text-white tabular-nums whitespace-nowrap"
+                    >
+                      <span>{wallet.currency || "ETB"} </span>
+                      <span className="text-[#F5B82E]">
+                        {wallet.main_balance.toLocaleString("en-US", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWalletTab("deposit");
+                        openService("wallet");
+                      }}
+                      className="min-h-[30px] sm:min-h-[32px] px-2 sm:px-3 rounded-lg bg-[#F5B82E] hover:bg-[#FFCA4E] text-[#0B1221] text-[10px] sm:text-xs font-black inline-flex items-center gap-0.5 sm:gap-1 transition active:scale-95 whitespace-nowrap"
+                    >
+                      <Plus className="h-3 w-3 sm:h-3.5 sm:w-3.5 stroke-[3]" />
+                      Deposit
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    aria-label={activeCasinoGame ? "Back to Casino Lobby" : "Back to Home"}
-                    onClick={() => {
-                      if (activeCasinoGame) {
-                        setActiveCasinoGameId(null);
-                      } else {
-                        openService("home");
-                      }
-                    }}
-                    className="h-9 w-9 shrink-0 rounded-xl border border-[#243558] bg-[#131D33] text-slate-100 flex items-center justify-center hover:border-[#F5B82E] transition"
+                    aria-label="Open account menu"
+                    aria-expanded={drawerOpen}
+                    aria-controls="app-side-drawer"
+                    onClick={() => setDrawerOpen((state) => !state)}
+                    className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full border border-[#2B3D63] bg-[#131D33] text-[#F5B82E] flex items-center justify-center hover:border-[#F5B82E] transition"
                   >
-                    <ArrowLeft className="h-4 w-4" />
+                    <User className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
                   </button>
-                )}
-                <button
-                  className="brand-inline brand-menu-trigger"
-                  type="button"
-                  aria-expanded={drawerOpen}
-                  aria-controls="app-side-drawer"
-                  onClick={() => setDrawerOpen((state) => !state)}
-                >
-                  <img src="/brand/40bingo-logo.svg" alt="40bingo logo" className="brand-inline-logo" />
-                  <span className="brand-inline-text">40bingo</span>
-                </button>
+                </div>
               </div>
-              <div className="top-strip-actions">
-                <button
-                  className={`theme-toggle ${isDarkMode ? "on" : "off"}`}
-                  type="button"
-                  aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
-                  onClick={() => setIsDarkMode((current) => !current)}
-                >
-                  <span className="theme-toggle-track" aria-hidden="true">
-                    <span className="theme-toggle-thumb" />
-                  </span>
-                  <span className="theme-toggle-label">{isDarkMode ? "Dark" : "Light"}</span>
-                </button>
-                <button className="refresh-btn" type="button" aria-label="Refresh dashboard data" onClick={() => void loadData()}>
-                  <span className="refresh-btn-text">Refresh</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWalletTab("deposit");
-                    openService("wallet");
-                  }}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border border-[#F5B82E] bg-[#131D33] px-3 text-xs sm:text-sm font-black text-[#F5B82E] tabular-nums shadow-sm hover:bg-[#1a2744] transition whitespace-nowrap"
-                >
-                  <WalletIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{fmtEtb(wallet.main_balance)}</span>
-                </button>
+            ) : (
+              <div className="top-strip !max-w-5xl !mx-auto">
+                <div className="flex items-center gap-2 min-w-0">
+                  {service === "casino" && (
+                    <button
+                      type="button"
+                      aria-label={activeCasinoGame ? "Back to Casino Lobby" : "Back to Home"}
+                      onClick={() => {
+                        if (activeCasinoGame) {
+                          setActiveCasinoGameId(null);
+                        } else {
+                          openService("home");
+                        }
+                      }}
+                      className="h-9 w-9 shrink-0 rounded-xl border border-[#243558] bg-[#131D33] text-slate-100 flex items-center justify-center hover:border-[#F5B82E] transition"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                  )}
+                  <button
+                    className="brand-inline brand-menu-trigger"
+                    type="button"
+                    aria-expanded={drawerOpen}
+                    aria-controls="app-side-drawer"
+                    onClick={() => setDrawerOpen((state) => !state)}
+                  >
+                    <img src="/brand/40bingo-logo.svg" alt="40bingo logo" className="brand-inline-logo" />
+                    <span className="brand-inline-text">40bingo</span>
+                  </button>
+                </div>
+                <div className="top-strip-actions">
+                  <button
+                    className={`theme-toggle ${isDarkMode ? "on" : "off"}`}
+                    type="button"
+                    aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
+                    onClick={() => setIsDarkMode((current) => !current)}
+                  >
+                    <span className="theme-toggle-track" aria-hidden="true">
+                      <span className="theme-toggle-thumb" />
+                    </span>
+                    <span className="theme-toggle-label">{isDarkMode ? "Dark" : "Light"}</span>
+                  </button>
+                  <button className="refresh-btn" type="button" aria-label="Refresh dashboard data" onClick={() => void loadData()}>
+                    <span className="refresh-btn-text">Refresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWalletTab("deposit");
+                      openService("wallet");
+                    }}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border border-[#F5B82E] bg-[#131D33] px-3 text-xs sm:text-sm font-black text-[#F5B82E] tabular-nums shadow-sm hover:bg-[#1a2744] transition whitespace-nowrap"
+                  >
+                    <WalletIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{fmtEtb(wallet.main_balance)}</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </header>
         </>
       )}
@@ -4535,6 +4631,7 @@ export default function App() {
             stakeOptions={stakeOptionsForRender}
             casinoGames={casinoGames.length > 0 ? casinoGames : DEFAULT_CASINO_GAMES}
             currency={wallet.currency || "ETB"}
+            getStakeCountdownSeconds={getStakeCountdownSeconds}
             onOpenRooms={() => openService("stakes")}
             onOpenStake={(opt) => void onOpenStake(opt)}
             onOpenWallet={(tab) => {
@@ -4543,7 +4640,8 @@ export default function App() {
             }}
             onOpenLive={() => openService("game")}
             onOpenHow={() => openService("how")}
-            onOpenCasinoLobby={() => {
+            onOpenCasinoLobby={(initialFilter) => {
+              setCasinoLobbyFilter(initialFilter || "All");
               setActiveCasinoGameId(null);
               openService("casino");
               void refreshCasinoHistory();
@@ -4985,6 +5083,7 @@ export default function App() {
             <CasinoLobby
               games={casinoGames.length > 0 ? casinoGames : DEFAULT_CASINO_GAMES}
               currency={wallet.currency || "ETB"}
+              initialFilter={casinoLobbyFilter}
               onPlayGame={handleOpenCasinoGame}
               onClaimBonus={() => {
                 setWalletTab("deposit");

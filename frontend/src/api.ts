@@ -52,6 +52,7 @@ const API_BASE = isSameOriginFullStackHost
 const TOKEN_KEY = "40bingo_token";
 const LEGACY_TOKEN_KEY = "ethio_bingo_token";
 const REQUEST_TIMEOUT_MS = 12000;
+const AUTH_REQUEST_TIMEOUT_MS = 45000;
 const READ_REQUEST_TIMEOUT_MS = 15000;
 const DASHBOARD_REQUEST_TIMEOUT_MS = 30000;
 const GAME_READ_REQUEST_TIMEOUT_MS = 15000;
@@ -159,6 +160,7 @@ const isRetrySafeMethod = (method?: string) => {
 };
 
 const getRequestTimeoutForPath = (path: string, method?: string) => {
+  if (isAuthEndpointPath(path)) return AUTH_REQUEST_TIMEOUT_MS;
   if (isGameClaimEndpointPath(path)) return GAME_CLAIM_REQUEST_TIMEOUT_MS;
   if (isGameJoinEndpointPath(path)) return GAME_JOIN_REQUEST_TIMEOUT_MS;
   if (!isRetrySafeMethod(method)) {
@@ -202,7 +204,11 @@ async function performFetch(
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error("Request timed out. Check your connection.");
+      throw new Error(
+        API_BASE || isAuthEndpointPath(path)
+          ? "Server is taking too long to respond (it may be waking up). Please try again in a moment."
+          : "Request timed out. Check your connection.",
+      );
     }
     if (err instanceof TypeError || (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message))) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -217,6 +223,20 @@ async function performFetch(
     window.clearTimeout(timeoutId);
   }
 }
+
+let warmUpAttempted = false;
+export function warmUpBackend(): void {
+  if (warmUpAttempted || typeof window === "undefined" || !API_BASE) return;
+  warmUpAttempted = true;
+  // Simple GET with no custom headers avoids a CORS preflight and wakes sleeping hosts (e.g., Render).
+  void fetch(`${API_BASE}/api/health`, {
+    method: "GET",
+    mode: "cors",
+    credentials: "omit",
+    cache: "no-store",
+  }).catch(() => undefined);
+}
+warmUpBackend();
 
 async function probeAuthSessionRecovery(): Promise<boolean> {
   if (!authToken) return false;
