@@ -23,6 +23,8 @@ export type TransactionRecord = {
   amount: number;
   status: "Completed" | "Pending" | "Failed";
   created_at: string;
+  game_code?: string;
+  round_id?: string;
 };
 
 export type BetHistoryRecord = {
@@ -95,6 +97,18 @@ export type StakeOption = {
   open_available: boolean;
 };
 
+export type WinNotification = {
+  id: string;
+  room_id: string;
+  round_id: string;
+  stake: number;
+  result: "Won" | "Lost" | "NoWinner";
+  payout: number;
+  winner_cards: number[];
+  your_cards: number[];
+  created_at: string;
+};
+
 export type DashboardResponse = {
   brand: {
     name: string;
@@ -110,17 +124,43 @@ export type DashboardResponse = {
   stake_options: StakeOption[];
   faq: { id: string; question: string; answer: string }[];
   games: { id: string; title: string; description: string; cta: string }[];
+  win_notifications?: WinNotification[];
 };
+
+export type CasinoCategory = "Crash" | "Slots" | "Roulette" | "Instant Win" | "Table Games";
 
 export type CasinoGame = {
   id: string;
+  code?: string;
   title: string;
+  subtitle?: string;
   description: string;
+  category?: CasinoCategory;
+  badge?: "HOT" | "POPULAR" | "LIVE" | "NEW" | null;
+  rtp?: number;
   min_bet: number;
   max_bet: number;
   max_multiplier: number;
   volatility: "low" | "medium" | "high";
   provider: string;
+};
+
+export type CasinoRoundLog = {
+  round_id: string;
+  game_code: string;
+  game_title: string;
+  bet_amount: number;
+  multiplier: number;
+  payout: number;
+  outcome: "win" | "loss";
+  created_at: string;
+};
+
+export type ProvablyFairProof = {
+  server_seed_hash: string;
+  server_seed?: string;
+  client_seed: string;
+  nonce: number;
 };
 
 export type CasinoPlayResponse = {
@@ -178,6 +218,8 @@ export type RoomState = {
   simulated_paid_cartellas?: number[];
   display_paid_count?: number;
   current_paid_count?: number;
+  real_paid_count?: number;
+  simulated_paid_count?: number;
   current_total_sales?: number;
   current_house_commission?: number;
   current_distributable?: number;

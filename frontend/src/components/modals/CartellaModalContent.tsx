@@ -92,13 +92,15 @@ export default function CartellaModalContent({
   const paidSignature = paidCartellas.join(",");
   const simulatedSignature = simulatedPaidCartellas.join(",");
   const heldSignature = heldCartellas.join(",");
+  const myCurrentSignature = (pickerRoom?.my_cartellas ?? []).join(",");
+  const myNextSignature = (pickerRoom?.next_my_cartellas ?? []).join(",");
+  const myHeldCartella = pickerRoom?.my_held_cartella ?? null;
   const cellStates = useMemo(() => {
     const paidSet = new Set(paidCartellas);
     const simulatedSet = new Set(simulatedPaidCartellas);
     const heldSet = new Set(heldCartellas);
     const myCurrentSet = new Set(pickerRoom?.my_cartellas ?? []);
     const myNextSet = new Set(pickerRoom?.next_my_cartellas ?? []);
-    const myHeldCartella = pickerRoom?.my_held_cartella ?? null;
 
     return cartellaNumbers.map((num) => {
       const paid = paidSet.has(num);
@@ -121,19 +123,17 @@ export default function CartellaModalContent({
         disabled: soldLocked || mineOwned || heldByOther || working,
       };
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     heldSignature,
     paidSignature,
-    pickerRoom?.my_cartellas,
-    pickerRoom?.next_my_cartellas,
-    pickerRoom?.my_held_cartella,
+    myCurrentSignature,
+    myNextSignature,
+    myHeldCartella,
     processingCartella,
     selectedCartella,
     simulatedSignature,
     working,
-    paidCartellas,
-    simulatedPaidCartellas,
-    heldCartellas,
   ]);
 
   const handleGridClick = (event: MouseEvent<HTMLDivElement>) => {

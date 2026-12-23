@@ -1,6 +1,7 @@
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, Suspense, lazy, startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { unstable_batchedUpdates } from "react-dom";
 import {
+  ackWinNotifications,
   approveAdminWithdrawRequest,
   clearAdminDepositedRecords,
   claimBingo,
@@ -30,6 +31,7 @@ import {
   submitDeposit,
   submitTransfer,
   submitWithdraw,
+  subscribeToRoomStream,
   syncRoom,
   updateAdminDepositMethod,
 } from "./api";
@@ -42,14 +44,28 @@ import type {
   DashboardResponse,
   DepositedRecord,
   DepositMethod,
+  CasinoRoundLog,
   RoomState,
+  RoomSyncResponse,
   StakeOption,
   TransactionRecord,
   UserProfile,
   Wallet,
   WithdrawTicket,
 } from "./types";
+import { ArrowLeft, Wallet as WalletIcon } from "lucide-react";
 import DepositModalContent from "./components/modals/DepositModalContent";
+import { WalletProvider } from "./hooks/useWallet";
+import { casinoApi, DEFAULT_CASINO_GAMES } from "./lib/casinoApi";
+import { HomeDashboard } from "./components/home/HomeDashboard";
+import { CasinoLobby } from "./components/casino/CasinoLobby";
+import { CrashGame } from "./components/casino/games/CrashGame";
+import { SlotsGame } from "./components/casino/games/SlotsGame";
+import { JuicyFruitsGame } from "./components/casino/games/JuicyFruitsGame";
+import { RouletteGame } from "./components/casino/games/RouletteGame";
+import { MinesGame } from "./components/casino/games/MinesGame";
+import { DiceGame } from "./components/casino/games/DiceGame";
+import { PlinkoGame } from "./components/casino/games/PlinkoGame";
 
 type AuthMode = "login" | "signup";
 type ServiceView = "home" | "stakes" | "game" | "casino" | "casino-launch" | "wallet" | "history" | "how" | "contact";
@@ -122,12 +138,13 @@ const LIVE_COUNTDOWN_TICK_MS = 250;
 const FINISHED_RESULTS_MIN_HOLD_MS = 10000;
 const FINISHED_RESULTS_MAX_HOLD_MS = 30000;
 const FINISHED_RESULTS_DEFAULT_HOLD_MS = 15000;
-const PUSHER_KEY = ((import.meta.env.VITE_PUSHER_KEY as string | undefined)?.trim() || "ZmjxWZcUWx03wDBd7vmSQTBIP-2KVn4yK8oEXG3efsg");
-const PUSHER_CLUSTER = ((import.meta.env.VITE_PUSHER_CLUSTER as string | undefined)?.trim() || "ap2");
+const PUSHER_KEY = (import.meta.env.VITE_PUSHER_KEY as string | undefined)?.trim() || "";
+const PUSHER_CLUSTER = (import.meta.env.VITE_PUSHER_CLUSTER as string | undefined)?.trim() || "ap2";
 const PUSHER_JS_URL = "https://js.pusher.com/8.4.0/pusher.min.js";
 const REALTIME_SYNC_THROTTLE_MS = 400;
 const REALTIME_PUSH_STALE_MS = 3500;
 const REALTIME_FALLBACK_POLL_MS = 2600;
+const SSE_HEARTBEAT_POLL_MS = 10000;
 const GAME_ROOM_FALLBACK_POLL_MS = 1600;
 const STAKES_DASHBOARD_POLL_MS = 2000;
 const DEFAULT_DASHBOARD_POLL_MS = 4800;
@@ -147,14 +164,24 @@ function ensurePusherScriptLoaded() {
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${PUSHER_JS_URL}"]`);
     if (existing) {
       existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("Failed to load Pusher script")), { once: true });
+      existing.addEventListener(
+        "error",
+        () => {
+          pusherScriptReadyPromise = null;
+          reject(new Error("Failed to load Pusher script"));
+        },
+        { once: true },
+      );
       return;
     }
     const script = document.createElement("script");
     script.src = PUSHER_JS_URL;
     script.async = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Failed to load Pusher script"));
+    script.onerror = () => {
+      pusherScriptReadyPromise = null;
+      reject(new Error("Failed to load Pusher script"));
+    };
     document.head.appendChild(script);
   });
   return pusherScriptReadyPromise;
@@ -183,7 +210,7 @@ const services: Array<{ view: ServiceView; label: string }> = [
   { view: "contact", label: "Contact" },
 ];
 
-const mobileNavViews: ServiceView[] = ["home", "stakes", "game", "casino", "wallet", "history"];
+const mobileNavViews: ServiceView[] = ["home", "stakes", "game", "wallet", "history"];
 const drawerMenuViews: ServiceView[] = ["stakes", "how", "contact"];
 
 const HOW_TO_PLAY_AMHARIC_STEPS = [
@@ -224,12 +251,6 @@ function renderMobileNavIcon(view: ServiceView) {
       return (
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M12 2a6 6 0 0 0-6 6c0 3.2 2.5 5.2 4.7 7 1.1.9 2.3 1.8 3.3 2.9 1-1.1 2.2-2 3.3-2.9 2.2-1.8 4.7-3.8 4.7-7a6 6 0 0 0-6-6zM12 7.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6z" />
-        </svg>
-      );
-    case "casino":
-      return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm0 10c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4z" />
         </svg>
       );
     case "wallet":
@@ -974,6 +995,37 @@ function getBingoLineCellIndexes(card: BingoCard, calledNumbers: number[]) {
   return winners;
 }
 
+function playVictoryChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    const startAt = ctx.currentTime;
+    notes.forEach((freq, index) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = freq;
+      const t = startAt + index * 0.09;
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.08, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.25);
+      if (index === notes.length - 1) {
+        osc.onended = () => {
+          void ctx.close().catch(() => undefined);
+        };
+      }
+    });
+  } catch {
+    // ignore audio restrictions
+  }
+}
+
 function MethodCard({ method, active, onClick }: { method: DepositMethod; active: boolean; onClick: () => void }) {
   return (
     <button className={`method-card ${active ? "active" : ""}`} type="button" onClick={onClick}>
@@ -1328,6 +1380,8 @@ export default function App() {
   const lastFinishedRedirectRef = useRef<string | null>(null);
   const lastWinnerWalletSyncRef = useRef<string | null>(null);
   const lastWinnerOptimisticCreditRef = useRef<string | null>(null);
+  const lastVictoryChimeRoundRef = useRef<string | null>(null);
+  const processedWinNotificationIdsRef = useRef<Set<string>>(new Set());
   const lastAutoMarkClaimAttemptRef = useRef<{ key: string; at: number }>({ key: "", at: 0 });
   const stakeAutoOpenAttemptRef = useRef<{ key: string; at: number }>({ key: "", at: 0 });
   const stakeAutoOpenInFlightRef = useRef(false);
@@ -1341,6 +1395,9 @@ export default function App() {
   const depositMethodsRefreshInFlightRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [pusherReady, setPusherReady] = useState(false);
+  const [gameSseConnected, setGameSseConnected] = useState(false);
+  const [pickerSseConnected, setPickerSseConnected] = useState(false);
+  const [resultDismissedRoundKey, setResultDismissedRoundKey] = useState<string>("");
   const [isDarkMode, setIsDarkMode] = useState(() => readInitialDarkModePreference());
   const [isPageVisible, setIsPageVisible] = useState(() => (typeof document === "undefined" ? true : document.visibilityState !== "hidden"));
   const [loading, setLoading] = useState(false);
@@ -1369,7 +1426,9 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [casinoTapMode, setCasinoTapMode] = useState(false);
   const [activeCasinoCardId, setActiveCasinoCardId] = useState<string | null>(null);
-  const [casinoGames, setCasinoGames] = useState<CasinoGame[]>(fallbackCasinoGames);
+  const [activeCasinoGameId, setActiveCasinoGameId] = useState<string | null>(null);
+  const [casinoGames, setCasinoGames] = useState<CasinoGame[]>(DEFAULT_CASINO_GAMES);
+  const [casinoHistory, setCasinoHistory] = useState<CasinoRoundLog[]>([]);
   const [casinoCatalogNotice, setCasinoCatalogNotice] = useState("");
   const [casinoLaunchBusyId, setCasinoLaunchBusyId] = useState<string | null>(null);
   const [casinoLaunch, setCasinoLaunch] = useState<CasinoLaunchResponse | null>(null);
@@ -1388,7 +1447,7 @@ export default function App() {
   const [withdrawBank, setWithdrawBank] = useState("CBE");
   const [withdrawAccountNumber, setWithdrawAccountNumber] = useState("");
   const [withdrawAccountHolder, setWithdrawAccountHolder] = useState("");
-  const [withdrawAmount, setWithdrawAmount] = useState("50");
+  const [withdrawAmount, setWithdrawAmount] = useState("100");
   const [walletFieldErrors, setWalletFieldErrors] = useState<WalletFieldErrorMap>({});
   const [adminDraftAccounts, setAdminDraftAccounts] = useState<Record<"telebirr" | "cbebirr", Array<{ phone_number: string; owner_name: string }>>>({
     telebirr: [],
@@ -1408,6 +1467,7 @@ export default function App() {
   const [adminDepositedSearch, setAdminDepositedSearch] = useState("");
   const [adminDepositedDayFilter, setAdminDepositedDayFilter] = useState("");
   const [adminClearDepositedBusy, setAdminClearDepositedBusy] = useState(false);
+  const [adminClearConfirmOpen, setAdminClearConfirmOpen] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState("");
   const [copiedAccountNumber, setCopiedAccountNumber] = useState("");
   const [showBrandModal, setShowBrandModal] = useState(false);
@@ -1433,6 +1493,8 @@ export default function App() {
   const [reservedCartellaNo, setReservedCartellaNo] = useState<number | null>(null);
   const [processingCartella, setProcessingCartella] = useState<number | null>(null);
   const [preview, setPreview] = useState<BingoCard | null>(null);
+  const cartellaStepRef = useRef<CartellaStep>("pick");
+  const selectedCartellaRef = useRef<number | null>(null);
 
   const [room, setRoom] = useState<RoomState | null>(null);
   const [cards, setCards] = useState<BingoCard[]>([]);
@@ -1441,6 +1503,8 @@ export default function App() {
   const [claimingBingo, setClaimingBingo] = useState(false);
   const [autoClaimRequested, setAutoClaimRequested] = useState(false);
   const [autoMarkUpdating, setAutoMarkUpdating] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const lastSoundCallKeyRef = useRef("");
 
   const wallet: Wallet = dashboard?.wallet ?? { currency: "ETB", main_balance: 0, bonus_balance: 0 };
   const liveDepositMethods = useMemo(() => sanitizeDepositMethods(dashboard?.deposit_methods), [dashboard?.deposit_methods]);
@@ -1470,6 +1534,14 @@ export default function App() {
     return cards.find((item) => item.card_no === selectedCardNo) ?? null;
   }, [cards, selectedCardNo]);
   const markedNumbers = useMemo(() => marksForCard(room, selectedCardNo), [room, selectedCardNo]);
+  const winningOwnedCard = useMemo(() => {
+    if (room?.phase !== "playing" || !cards.length) return null;
+    const calledNums = room.called_numbers ?? [];
+    if (card && hasBingo(card, calledNums, marksForCard(room, card.card_no))) {
+      return card;
+    }
+    return cards.find((ownedCard) => hasBingo(ownedCard, calledNums, marksForCard(room, ownedCard.card_no))) ?? null;
+  }, [room, cards, card]);
   const casinoCatalog = useMemo<CasinoDisplayGame[]>(
     () =>
       (casinoGames.length > 0 ? casinoGames : fallbackCasinoGames).map((game, idx) => ({
@@ -1710,6 +1782,68 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!profile || service !== "game" || !room?.id || !isPageVisible) {
+      setGameSseConnected(false);
+      return;
+    }
+    const unsubscribe = subscribeToRoomStream(
+      room.id,
+      (synced) => {
+        const syncedCards = synced.cards ?? (synced.card ? [synced.card] : []);
+        const previousCards = latestCardsRef.current;
+        const previousRoom = latestRoomRef.current;
+        const resolvedCards = resolveSyncedCards(synced.room, syncedCards, previousCards, previousRoom);
+        const hasCurrentOwnership = (synced.room.my_cartellas?.length ?? 0) > 0;
+        const emptySnapshot = !hasCurrentOwnership && resolvedCards.length === 0;
+        if (emptySnapshot) {
+          const stable = lastStableGameSnapshotRef.current;
+          const preserveStablePlayingSnapshot =
+            !!stable &&
+            stable.room.id === synced.room.id &&
+            stable.room.round_id === synced.room.round_id &&
+            (stable.room.phase === "playing" || stable.room.phase === "finished");
+          if (preserveStablePlayingSnapshot) {
+            return;
+          }
+        } else {
+          emptyGameSyncPollCountRef.current = 0;
+          lastStableGameSnapshotRef.current = { room: synced.room, cards: resolvedCards, at: Date.now() };
+        }
+        startTransition(() => {
+          setRoomWithPendingMarks(synced.room);
+          setCards(resolvedCards);
+        });
+        realtimeLastSyncAtRef.current = Date.now();
+      },
+      setGameSseConnected,
+    );
+    return unsubscribe;
+  }, [profile?.phone_number, service, room?.id, isPageVisible]);
+
+  useEffect(() => {
+    if (!profile || !cartellaOpen || !selectedStake?.id || !isPageVisible) {
+      setPickerSseConnected(false);
+      return;
+    }
+    const streamRoomId = pickerRoom?.id ?? `room-${selectedStake.id}`;
+    const unsubscribe = subscribeToRoomStream(
+      streamRoomId,
+      (synced) => {
+        startTransition(() => {
+          setPickerRoomWithSyncMeta(synced.room);
+          if (synced.room.my_held_cartella && cartellaStepRef.current === "pick" && !selectedCartellaRef.current) {
+            setSelectedCartella(synced.room.my_held_cartella);
+            setReservedCartellaNo(synced.room.my_held_cartella);
+          }
+        });
+        realtimeLastSyncAtRef.current = Date.now();
+      },
+      setPickerSseConnected,
+    );
+    return unsubscribe;
+  }, [profile?.phone_number, cartellaOpen, selectedStake?.id, pickerRoom?.id, isPageVisible]);
+
+  useEffect(() => {
     const mode = isDarkMode ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", mode);
     try {
@@ -1776,6 +1910,14 @@ export default function App() {
   useEffect(() => {
     const onAuthExpired = () => {
       clearAuthToken();
+      pusherClientRef.current?.disconnect();
+      pusherClientRef.current = null;
+      setPusherReady(false);
+      setGameSseConnected(false);
+      setPickerSseConnected(false);
+      setResultDismissedRoundKey("");
+      processedWinNotificationIdsRef.current.clear();
+      lastVictoryChimeRoundRef.current = null;
       setProfile(null);
       setDashboard(null);
       setRoom(null);
@@ -1786,11 +1928,12 @@ export default function App() {
       setCartellaOpen(false);
       setDepositGuideOpen(false);
       setSelectedBet(null);
-      setAuthNotice("");
+      setAuthNotice("Session expired. Please sign in again.");
       setAuthError("");
       setAuthPassword("");
       setAuthConfirmPassword("");
       setError("");
+      setNotice("");
       setWalletFieldErrors({});
       setLoading(false);
       setWorking(false);
@@ -1800,7 +1943,7 @@ export default function App() {
       setAdminDepositedSearch("");
       setAdminDepositedDayFilter("");
       setAdminClearDepositedBusy(false);
-      setNotice("Session expired. Please sign in again.");
+      setAdminClearConfirmOpen(false);
     };
     window.addEventListener("auth:expired", onAuthExpired);
     return () => window.removeEventListener("auth:expired", onAuthExpired);
@@ -2069,8 +2212,40 @@ export default function App() {
         void refreshRoomsStakeOptions();
       }
     }
+    if (next !== "casino") {
+      setActiveCasinoGameId(null);
+    }
     setService(next);
     setDrawerOpen(false);
+  };
+
+  const refreshCasinoHistory = async () => {
+    try {
+      const res = await casinoApi.fetchHistory();
+      setCasinoHistory(res.items ?? []);
+    } catch {
+      // ignore transient history errors
+    }
+  };
+
+  const handleOpenCasinoGame = (gameId: string) => {
+    setActiveCasinoGameId(gameId);
+    setService("casino");
+    setDrawerOpen(false);
+    void refreshCasinoHistory();
+  };
+
+  const handleSyncServerBalance = (newBalance: number) => {
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        wallet: {
+          ...prev.wallet,
+          main_balance: Math.round(newBalance * 100) / 100,
+        },
+      };
+    });
   };
 
   const handleCasinoCardTap = (gameId: string) => {
@@ -2178,7 +2353,7 @@ export default function App() {
           }
         } else {
           console.error("[app] Dashboard fetch failed", dashResult.reason);
-          if (!dashboard || !stakeOptionsForRender.length) {
+          if (getAuthToken() && (!dashboard || !stakeOptionsForRender.length)) {
             setError("Unable to refresh rooms. Check your connection and try again.");
           }
         }
@@ -2193,12 +2368,12 @@ export default function App() {
 
         if (casinoResult.status === "fulfilled" && casinoResult.value) {
           const casino = casinoResult.value;
-          const items = casino.items.length > 0 ? casino.items : fallbackCasinoGames;
+          const items = casino.items.length > 0 ? casino.items : DEFAULT_CASINO_GAMES;
           setCasinoGames(items);
-          setCasinoCatalogNotice(casino.items.length > 0 ? "" : "Showing cached casino lineup.");
+          setCasinoCatalogNotice("");
         } else {
-          setCasinoGames(fallbackCasinoGames);
-          setCasinoCatalogNotice("Showing cached casino lineup.");
+          setCasinoGames(DEFAULT_CASINO_GAMES);
+          setCasinoCatalogNotice("");
         }
       });
     } catch (err) {
@@ -2272,6 +2447,8 @@ export default function App() {
       void (async () => {
         try {
           await Promise.all([refreshAdminWithdrawRequests(), refreshAdminDepositedRecords()]);
+        } catch (err) {
+          console.warn("[admin] Refresh failed", err);
         } finally {
           inFlight = false;
         }
@@ -2339,16 +2516,17 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [profile?.phone_number, showBrandModal, shareQrOpen, selectedBet, depositGuideOpen, cartellaOpen, drawerOpen, service, canResumeLiveGame, room?.phase]);
 
+  const hasOwnedStakePresence = stakeOptionsForRender.some(
+    (option) =>
+      (option.my_cards_current ?? 0) > 0 ||
+      (option.my_cards_next ?? 0) > 0 ||
+      Boolean(option.open_available),
+  );
+
   useEffect(() => {
     if (!profile || !isPageVisible) return;
     if (cartellaOpen || service === "game") return;
     let inFlight = false;
-    const hasOwnedStakePresence = stakeOptionsForRender.some(
-      (option) =>
-        (option.my_cards_current ?? 0) > 0 ||
-        (option.my_cards_next ?? 0) > 0 ||
-        Boolean(option.open_available),
-    );
     const pollIntervalMs =
       service === "stakes" || hasOwnedStakePresence ? STAKES_DASHBOARD_POLL_MS : DEFAULT_DASHBOARD_POLL_MS;
     const pollDashboard = () => {
@@ -2373,7 +2551,7 @@ export default function App() {
       pollDashboard();
     }, pollIntervalMs);
     return () => window.clearInterval(timer);
-  }, [profile?.phone_number, service, cartellaOpen, isPageVisible, stakeOptionsForRender]);
+  }, [profile?.phone_number, service, cartellaOpen, isPageVisible, hasOwnedStakePresence]);
 
   useEffect(() => {
     if (!profile || !isPageVisible) return;
@@ -2414,9 +2592,10 @@ export default function App() {
     let inFlight = false;
     const pollRoom = () => {
       if (inFlight) return;
-      if (pusherReady) {
+      if (gameSseConnected || pusherReady) {
         const msSinceRealtimeSync = Date.now() - realtimeLastSyncAtRef.current;
-        if (msSinceRealtimeSync < REALTIME_PUSH_STALE_MS) {
+        const staleWindow = gameSseConnected ? SSE_HEARTBEAT_POLL_MS - 500 : REALTIME_PUSH_STALE_MS;
+        if (msSinceRealtimeSync < staleWindow) {
           return;
         }
       }
@@ -2469,9 +2648,9 @@ export default function App() {
     pollRoom();
     const timer = window.setInterval(() => {
       pollRoom();
-    }, GAME_ROOM_FALLBACK_POLL_MS);
+    }, gameSseConnected ? SSE_HEARTBEAT_POLL_MS : GAME_ROOM_FALLBACK_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [room?.id, service, isPageVisible, pusherReady]);
+  }, [room?.id, service, isPageVisible, pusherReady, gameSseConnected]);
 
   useEffect(() => {
     if (!cards.length) {
@@ -2507,10 +2686,19 @@ export default function App() {
     if (lastSeenRoundKeyRef.current && lastSeenRoundKeyRef.current !== nextRoundKey) {
       setPendingMarkState({});
       setAutoClaimRequested(false);
+      setResultDismissedRoundKey("");
       lastStableGameSnapshotRef.current = null;
     }
     lastSeenRoundKeyRef.current = nextRoundKey;
   }, [room?.id, room?.round_id]);
+
+  useEffect(() => {
+    cartellaStepRef.current = cartellaStep;
+  }, [cartellaStep]);
+
+  useEffect(() => {
+    selectedCartellaRef.current = selectedCartella;
+  }, [selectedCartella]);
 
   useEffect(() => {
     if (!cartellaOpen || !selectedStake || !isPageVisible) return;
@@ -2519,10 +2707,12 @@ export default function App() {
       if (inFlight) return;
       const now = Date.now();
       const msSinceLastStakePoll = now - lastCartellaPollAtRef.current;
-      if (pusherReady) {
+      if (pickerSseConnected || pusherReady) {
         const msSinceRealtimeSync = Date.now() - realtimeLastSyncAtRef.current;
+        const staleThreshold = pickerSseConnected ? SSE_HEARTBEAT_POLL_MS - 500 : REALTIME_PUSH_STALE_MS;
+        const heartbeatInterval = pickerSseConnected ? SSE_HEARTBEAT_POLL_MS : CARTELLA_HEARTBEAT_POLL_MS;
         const shouldSkipForFreshRealtime =
-          msSinceRealtimeSync < REALTIME_PUSH_STALE_MS && msSinceLastStakePoll < CARTELLA_HEARTBEAT_POLL_MS;
+          msSinceRealtimeSync < staleThreshold && msSinceLastStakePoll < heartbeatInterval;
         if (shouldSkipForFreshRealtime) {
           return;
         }
@@ -2534,7 +2724,7 @@ export default function App() {
           const res = await fetchStakeRoom(selectedStake.id);
           startTransition(() => {
             setPickerRoomWithSyncMeta(res.room);
-            if (res.room.my_held_cartella && cartellaStep === "pick" && !selectedCartella) {
+            if (res.room.my_held_cartella && cartellaStepRef.current === "pick" && !selectedCartellaRef.current) {
               setSelectedCartella(res.room.my_held_cartella);
               setReservedCartellaNo(res.room.my_held_cartella);
             }
@@ -2549,13 +2739,17 @@ export default function App() {
 
     pollStakeRoom();
 
-    const pollIntervalMs = pusherReady ? REALTIME_FALLBACK_POLL_MS : CARTELLA_POLL_MS;
+    const pollIntervalMs = pickerSseConnected
+      ? SSE_HEARTBEAT_POLL_MS
+      : pusherReady
+        ? REALTIME_FALLBACK_POLL_MS
+        : CARTELLA_POLL_MS;
     const timer = window.setInterval(() => {
       pollStakeRoom();
     }, pollIntervalMs);
 
     return () => window.clearInterval(timer);
-  }, [cartellaOpen, selectedStake, cartellaStep, selectedCartella, isPageVisible, pusherReady]);
+  }, [cartellaOpen, selectedStake?.id, isPageVisible, pusherReady, pickerSseConnected]);
 
   useEffect(() => {
     if (cartellaOpen) return;
@@ -2631,7 +2825,7 @@ export default function App() {
 
   useEffect(() => {
     const finishedRoundKey =
-      service === "game" && room?.phase === "finished" && (room?.winners?.length ?? 0) > 0 && room?.id
+      service === "game" && room?.phase === "finished" && room?.id
         ? `${room.id}:${room.round_id}`
         : null;
     if (!finishedRoundKey) {
@@ -2642,8 +2836,18 @@ export default function App() {
     lastFinishedRedirectRef.current = finishedRoundKey;
     setSessionPanelExpanded(true);
     setNowPlayingExpanded(true);
-    setNotice("Round finished. Winners are shown below. Use Play again when you're ready.");
-  }, [service, room?.phase, room?.id, room?.round_id, room?.winners]);
+    const hasWinners = (room?.winners?.length ?? 0) > 0;
+    const userWon = Boolean(profile && room?.winners?.some((entry) => entry.phone_number === profile.phone_number));
+    if (userWon && soundEnabled && lastVictoryChimeRoundRef.current !== finishedRoundKey) {
+      lastVictoryChimeRoundRef.current = finishedRoundKey;
+      playVictoryChime();
+    }
+    setNotice(
+      hasWinners
+        ? "Round finished. Winners are shown below. Use Play again when you're ready."
+        : "All 75 numbers called with no winner. Next round starts shortly.",
+    );
+  }, [service, room?.phase, room?.id, room?.round_id, room?.winners, profile?.phone_number, soundEnabled]);
 
   useEffect(() => {
     const finishedRoundKey =
@@ -2655,31 +2859,6 @@ export default function App() {
       lastWinnerOptimisticCreditRef.current = null;
       return;
     }
-    const myPhone = profile?.phone_number ?? "";
-    if (!myPhone) return;
-    const winnerEntries = room?.winners ?? [];
-    const myPayout = winnerEntries
-      .filter((entry) => entry.phone_number === myPhone)
-      .reduce((sum, entry) => sum + entry.payout, 0);
-    const iAmWinner = myPayout > 0;
-    if (!iAmWinner) return;
-    if (lastWinnerOptimisticCreditRef.current !== finishedRoundKey) {
-      const payout = Math.round((myPayout + Number.EPSILON) * 100) / 100;
-      if (payout > 0) {
-        setDashboard((prev) => {
-          if (!prev) return prev;
-          const nextMain = Math.round((prev.wallet.main_balance + payout + Number.EPSILON) * 100) / 100;
-          return {
-            ...prev,
-            wallet: {
-              ...prev.wallet,
-              main_balance: nextMain,
-            },
-          };
-        });
-      }
-      lastWinnerOptimisticCreditRef.current = finishedRoundKey;
-    }
     if (lastWinnerWalletSyncRef.current === finishedRoundKey) return;
     lastWinnerWalletSyncRef.current = finishedRoundKey;
     void (async () => {
@@ -2689,11 +2868,95 @@ export default function App() {
           setProfile(me.user);
           setDashboard((prev) => (prev ? { ...prev, wallet: me.wallet } : prev));
         });
+        await Promise.allSettled([refreshHistory(), refreshBetHistory()]);
       } catch (err) {
         console.warn("[wallet] Winner balance refresh failed", err);
       }
     })();
-  }, [service, room?.phase, room?.id, room?.round_id, room?.winners, profile?.phone_number]);
+  }, [service, room?.phase, room?.id, room?.round_id, profile?.phone_number]);
+
+  useEffect(() => {
+    const notifications = dashboard?.win_notifications ?? [];
+    if (!notifications.length || !profile) return;
+    const unseen = notifications.filter((item) => !processedWinNotificationIdsRef.current.has(item.id));
+    if (!unseen.length) return;
+
+    const unseenIds = unseen.map((item) => item.id);
+    unseenIds.forEach((id) => processedWinNotificationIdsRef.current.add(id));
+
+    const liveFinishedRoundKey =
+      service === "game" && room?.phase === "finished" && room?.id ? `${room.id}:${room.round_id}` : "";
+    const offScreen = unseen.filter((item) => `${item.room_id}:${item.round_id}` !== liveFinishedRoundKey);
+
+    if (offScreen.length > 0) {
+      const wonItem = offScreen.find((item) => item.result === "Won");
+      if (wonItem) {
+        const chimeKey = `${wonItem.room_id}:${wonItem.round_id}`;
+        if (soundEnabled && lastVictoryChimeRoundRef.current !== chimeKey) {
+          lastVictoryChimeRoundRef.current = chimeKey;
+          playVictoryChime();
+        }
+        const cardsText = wonItem.your_cards.length ? ` (Card #${wonItem.your_cards.join(", #")})` : "";
+        setNotice(`You won ETB ${wonItem.payout.toFixed(2)} in the ${wonItem.stake} Birr room!${cardsText}`);
+        void (async () => {
+          try {
+            const me = await fetchMe();
+            startTransition(() => {
+              setProfile(me.user);
+              setDashboard((prev) => (prev ? { ...prev, wallet: me.wallet } : prev));
+            });
+            await Promise.allSettled([refreshHistory(), refreshBetHistory()]);
+          } catch {
+            // keep best-effort refresh
+          }
+        })();
+      } else {
+        const latestItem = offScreen[0];
+        if (latestItem.result === "NoWinner") {
+          setNotice(`${latestItem.stake} Birr round ended with no winner after 75 calls.`);
+        } else {
+          const winnerText = latestItem.winner_cards.length ? ` Winner Card #${latestItem.winner_cards.join(", #")}.` : "";
+          setNotice(`${latestItem.stake} Birr round finished.${winnerText} Check History for details.`);
+        }
+        void refreshBetHistory().catch(() => undefined);
+      }
+    }
+
+    void ackWinNotifications(unseenIds)
+      .then((res) => {
+        setDashboard((prev) => (prev ? { ...prev, win_notifications: res.win_notifications } : prev));
+      })
+      .catch(() => undefined);
+  }, [dashboard?.win_notifications, profile?.phone_number, service, room?.phase, room?.id, room?.round_id, soundEnabled]);
+
+  useEffect(() => {
+    if (!soundEnabled || service !== "game" || !room?.id || room.phase !== "playing" || room.latest_number == null) {
+      return;
+    }
+    const callKey = `${room.id}:${room.round_id}:${room.latest_number}:${room.called_numbers.length}`;
+    if (lastSoundCallKeyRef.current === callKey) return;
+    lastSoundCallKeyRef.current = callKey;
+    try {
+      const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 660;
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.15);
+      osc.onended = () => {
+        void ctx.close().catch(() => undefined);
+      };
+    } catch {
+      // ignore audio restrictions
+    }
+  }, [soundEnabled, service, room?.id, room?.round_id, room?.phase, room?.latest_number, room?.called_numbers.length]);
 
   useEffect(() => {
     if (!cardRechargeLabel) return;
@@ -2704,34 +2967,35 @@ export default function App() {
   useEffect(() => {
     if (!autoClaimRequested) return;
     if (hasPendingMarks || claimingBingo) return;
-    const claimReady = room?.phase === "playing" && !!card ? hasBingo(card, room?.called_numbers ?? [], markedNumbers) : false;
-    if (!claimReady || !room?.id) {
+    if (!winningOwnedCard || !room?.id) {
       setAutoClaimRequested(false);
       return;
     }
-    void onClaimBingo();
-  }, [autoClaimRequested, hasPendingMarks, claimingBingo, room, card, markedNumbers]);
+    if (selectedCardNo !== winningOwnedCard.card_no) {
+      setSelectedCardNo(winningOwnedCard.card_no);
+    }
+    void onClaimBingo(winningOwnedCard.card_no);
+  }, [autoClaimRequested, hasPendingMarks, claimingBingo, room?.id, winningOwnedCard, selectedCardNo]);
 
   useEffect(() => {
-    if (!room?.id || room.phase !== "playing" || !card || !selectedCardNo) return;
+    if (!room?.id || room.phase !== "playing" || !winningOwnedCard) return;
     if (hasPendingMarks || claimingBingo) return;
-    const claimReady = hasBingo(card, room.called_numbers ?? [], markedNumbers);
-    if (!claimReady) return;
-    const roundCardKey = `${room.id}:${room.round_id}:${selectedCardNo}`;
+    const roundCardKey = `${room.id}:${room.round_id}:${winningOwnedCard.card_no}`;
     const now = Date.now();
     const lastAttempt = lastAutoMarkClaimAttemptRef.current;
     if (lastAttempt.key === roundCardKey && now - lastAttempt.at < AUTO_MARK_AUTO_CLAIM_RETRY_MS) return;
     lastAutoMarkClaimAttemptRef.current = { key: roundCardKey, at: now };
+    if (selectedCardNo !== winningOwnedCard.card_no) {
+      setSelectedCardNo(winningOwnedCard.card_no);
+    }
     setAutoClaimRequested(true);
-    void onClaimBingo();
+    void onClaimBingo(winningOwnedCard.card_no);
   }, [
     room?.id,
     room?.round_id,
     room?.phase,
-    room?.called_numbers,
-    card,
+    winningOwnedCard,
     selectedCardNo,
-    markedNumbers,
     hasPendingMarks,
     claimingBingo,
   ]);
@@ -2746,14 +3010,14 @@ export default function App() {
       if (!isValidAuthPhoneInput(normalizedPhone)) {
         throw new Error("Use phone format 09XXXXXXXX or +2519XXXXXXXX.");
       }
-      if (authPassword.trim().length < 6) {
-        throw new Error("Password must be at least 6 characters.");
+      if (authPassword.length < 6 || authPassword.length > 64) {
+        throw new Error("Password must be between 6 and 64 characters.");
       }
       setAuthPhone(normalizedPhone);
       if (authMode === "signup") {
         const normalizedName = authName.trim().replace(/\s+/g, " ");
-        if (normalizedName.length < 2) {
-          throw new Error("Enter your full name to create an account.");
+        if (normalizedName.length < 2 || normalizedName.length > 40) {
+          throw new Error("Full name must be between 2 and 40 characters.");
         }
         if (authConfirmPassword !== authPassword) {
           throw new Error("Passwords do not match.");
@@ -2763,7 +3027,7 @@ export default function App() {
           phone_number: normalizedPhone,
           password: authPassword,
         });
-        completeAuthFlow(res, normalizedPhone, "Account created and signed in.");
+        completeAuthFlow(res, normalizedPhone, res.message || "Account created and signed in.");
       } else {
         const res = await loginRequest({
           phone_number: normalizedPhone,
@@ -2830,6 +3094,9 @@ export default function App() {
       // no-op
     }
     clearAuthToken();
+    pusherClientRef.current?.disconnect();
+    pusherClientRef.current = null;
+    setPusherReady(false);
     // Reset ALL state
     setProfile(null);
     setDashboard(null);
@@ -2842,6 +3109,7 @@ export default function App() {
     setService("home");
     setDrawerOpen(false);
     setShowBrandModal(false);
+    setAdminClearConfirmOpen(false);
     // Add missing resets
     setLoading(false);
     setWorking(false);
@@ -3035,7 +3303,7 @@ export default function App() {
             : res.message
           : "Card booked for next game. Your number is now marked in blue.",
       );
-      void refreshHistory();
+      void refreshHistory().catch(() => undefined);
       
       unstable_batchedUpdates(() => {
         setCartellaStep("pick");
@@ -3114,14 +3382,15 @@ export default function App() {
   ): WalletFieldErrorMap => {
     const nextErrors: WalletFieldErrorMap = {};
     const hasReceiptLink = extractReceiptLinks(receiptText).length > 0;
-    if (!amount || amount <= 0) {
-      nextErrors.depositAmount = "Enter a valid deposit amount.";
+    const roundedAmount = Math.round(amount * 100) / 100;
+    if (!Number.isFinite(amount) || roundedAmount < 1 || roundedAmount > 20000) {
+      nextErrors.depositAmount = "Deposit amount must be between 1 and 20,000 ETB.";
     }
     if (!receiptText) {
       nextErrors.receiptMessage = "Paste the full receipt text so payment can be verified.";
     }
-    if (transactionNumber.length < 3) {
-      nextErrors.txNo = "Enter a valid transaction reference.";
+    if (!/^[A-Z0-9-]{3,120}$/.test(transactionNumber)) {
+      nextErrors.txNo = "Enter a valid transaction reference (letters, numbers, hyphen).";
     }
     if (method && receiptText && !hasReceiptLink && !hasAssignedRecipientInReceipt(receiptText, method.transfer_accounts)) {
       nextErrors.receiptMessage = "Receipt must include one of the approved transfer numbers or account names.";
@@ -3134,8 +3403,9 @@ export default function App() {
     if (!isValidAuthPhoneInput(normalizeAuthPhoneInput(phone))) {
       nextErrors.transferPhone = "Use 09XXXXXXXX or +2519XXXXXXXX.";
     }
-    if (!amount || amount <= 0) {
-      nextErrors.transferAmount = "Enter a valid transfer amount.";
+    const roundedAmount = Math.round(amount * 100) / 100;
+    if (!Number.isFinite(amount) || roundedAmount < 1 || roundedAmount > 50000) {
+      nextErrors.transferAmount = "Transfer amount must be between 1 and 50,000 ETB.";
     }
     if (!/^\d{4,6}$/.test(otp.trim())) {
       nextErrors.transferOtp = "OTP must be 4 to 6 digits.";
@@ -3145,14 +3415,17 @@ export default function App() {
 
   const validateWithdrawFields = (amount: number, accountNumber: string, accountHolder: string): WalletFieldErrorMap => {
     const nextErrors: WalletFieldErrorMap = {};
-    if (!amount || amount <= 0) {
-      nextErrors.withdrawAmount = "Enter a valid withdraw amount.";
+    const roundedAmount = Math.round(amount * 100) / 100;
+    if (!Number.isFinite(amount) || roundedAmount < 100 || roundedAmount > 50000) {
+      nextErrors.withdrawAmount = "Withdraw amount must be between 100 and 50,000 ETB.";
     }
-    if (accountNumber.trim().length < 6) {
-      nextErrors.withdrawAccountNumber = "Account number must be at least 6 characters.";
+    const trimmedAccount = accountNumber.trim();
+    if (trimmedAccount.length < 6 || trimmedAccount.length > 20) {
+      nextErrors.withdrawAccountNumber = "Account number must be between 6 and 20 characters.";
     }
-    if (accountHolder.trim().length < 2) {
-      nextErrors.withdrawAccountHolder = "Enter the account holder name.";
+    const trimmedHolder = accountHolder.trim();
+    if (trimmedHolder.length < 2 || trimmedHolder.length > 60) {
+      nextErrors.withdrawAccountHolder = "Account holder name must be between 2 and 60 characters.";
     }
     return nextErrors;
   };
@@ -3219,13 +3492,11 @@ export default function App() {
   const clearAdminDepositedFilters = () => {
     setAdminDepositedSearch("");
     setAdminDepositedDayFilter("");
+    setAdminClearConfirmOpen(false);
   };
 
   const onClearAdminDepositedRecords = async () => {
     const targetDay = adminDepositedDayFilter.trim();
-    const scopeLabel = targetDay ? `for ${targetDay}` : "for all days";
-    const confirmed = window.confirm(`Clear deposited records ${scopeLabel}? This cannot be undone.`);
-    if (!confirmed) return;
     setAdminClearDepositedBusy(true);
     setError("");
     try {
@@ -3234,6 +3505,7 @@ export default function App() {
         day: targetDay || null,
       });
       setNotice(res.message);
+      setAdminClearConfirmOpen(false);
       await refreshAdminDepositedRecords();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to clear deposited records");
@@ -3375,7 +3647,7 @@ export default function App() {
       });
       setDashboard((prev) => (prev ? { ...prev, wallet: res.wallet } : prev));
       setNotice(res.message);
-      setWithdrawAmount("50");
+      setWithdrawAmount("100");
       await refreshHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Withdraw request failed.");
@@ -3416,8 +3688,12 @@ export default function App() {
   };
 
   const onCloseBrandModal = () => {
-    window.localStorage.setItem(BRAND_MODAL_STORAGE_KEY, String(Date.now()));
-    window.localStorage.removeItem(LEGACY_BRAND_MODAL_STORAGE_KEY);
+    try {
+      window.localStorage.setItem(BRAND_MODAL_STORAGE_KEY, String(Date.now()));
+      window.localStorage.removeItem(LEGACY_BRAND_MODAL_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setShowBrandModal(false);
   };
 
@@ -3512,10 +3788,11 @@ export default function App() {
   }, [overlayOpen, showBrandModal, shareQrOpen, selectedBet?.id, depositGuideOpen, cartellaOpen, drawerOpen]);
 
   useEffect(() => {
+    const roundKey = room?.id && room?.round_id ? `${room.id}:${room.round_id}` : "";
     const showResultOverlay =
       room?.phase === "finished" &&
-      (room?.winners?.length ?? 0) > 0 &&
-      (room?.next_my_cartellas?.length ?? 0) === 0;
+      Boolean(roundKey) &&
+      resultDismissedRoundKey !== roundKey;
     if (service !== "game" || !room || !card || showResultOverlay) return;
 
     let frameId = 0;
@@ -3551,7 +3828,7 @@ export default function App() {
       window.visualViewport?.removeEventListener("resize", scheduleUpdate);
       window.visualViewport?.removeEventListener("scroll", scheduleUpdate);
     };
-  }, [service, room, card]);
+  }, [service, room, card, resultDismissedRoundKey]);
 
   const onCopyPhone = async (phone: string) => {
     try {
@@ -3745,9 +4022,16 @@ export default function App() {
     }
   };
 
-  const onClaimBingo = async () => {
+  const onClaimBingo = async (explicitCardNo?: number) => {
     if (!room?.id) return;
-    if (!bingoClaimable) {
+    const targetCardNo = explicitCardNo ?? winningOwnedCard?.card_no ?? selectedCardNo ?? undefined;
+    const targetCard = targetCardNo ? cards.find((item) => item.card_no === targetCardNo) ?? null : winningOwnedCard;
+    const targetClaimable =
+      room.phase === "playing" &&
+      Boolean(targetCard) &&
+      hasBingo(targetCard!, room.called_numbers ?? [], marksForCard(room, targetCard!.card_no));
+
+    if (!targetClaimable && !bingoClaimable) {
       if (hasPendingMarks) {
         setAutoClaimRequested(true);
         setNotice("Finishing your last mark... Bingo will claim automatically.");
@@ -3757,19 +4041,23 @@ export default function App() {
       return;
     }
 
+    if (targetCardNo && targetCardNo !== selectedCardNo) {
+      setSelectedCardNo(targetCardNo);
+    }
+
     setAutoClaimRequested(false);
     setClaimingBingo(true);
     setError("");
     try {
-      const res = await claimBingo(room.id, selectedCardNo ?? undefined);
+      const res = await claimBingo(room.id, targetCardNo);
       setRoomWithPendingMarks(res.room);
       const paidWallet = res.wallet;
       if (paidWallet) {
         setDashboard((prev) => (prev ? { ...prev, wallet: paidWallet } : prev));
       }
       setNotice(res.message);
-      void refreshHistory();
-      void refreshBetHistory();
+      void refreshHistory().catch(() => undefined);
+      void refreshBetHistory().catch(() => undefined);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to claim bingo";
       const normalized = message.toLowerCase();
@@ -3884,7 +4172,7 @@ export default function App() {
     return stabilizeCountdown(Math.ceil(Math.max(0, fallback * 1000 - elapsedSinceSyncMs) / 1000));
   };
 
-  const bingoClaimable = room?.phase === "playing" && !!card ? hasBingo(card, room?.called_numbers ?? [], markedNumbers) : false;
+  const bingoClaimable = Boolean(winningOwnedCard);
   const gameCountdownValue = getAuthoritativePhaseCountdown(room, roomSyncReceivedAtRef.current, "game");
   const liveCallCountdown = room?.phase === "playing" ? gameCountdownValue : 0;
   const gameCountdownLabel = `0:${String(Math.max(0, gameCountdownValue)).padStart(2, "0")}`;
@@ -3911,10 +4199,17 @@ export default function App() {
   const myWinnerEntry = myWinnerEntries[0] ?? null;
   const myWinnerTotalPayout = myWinnerEntries.reduce((sum, entry) => sum + entry.payout, 0);
   const resultAmount = myWinnerEntry ? myWinnerTotalPayout : winnerEntries[0]?.payout ?? 0;
+  const currentRoundKey = room?.id && room?.round_id ? `${room.id}:${room.round_id}` : "";
   const showResultOverlay =
     room?.phase === "finished" &&
-    winnerEntries.length > 0 &&
-    (room?.next_my_cartellas?.length ?? 0) === 0;
+    Boolean(currentRoundKey) &&
+    resultDismissedRoundKey !== currentRoundKey;
+  const resultTone: "won" | "lost" | "neutral" = myWinnerEntry
+    ? "won"
+    : winnerEntries.length > 0
+      ? "lost"
+      : "neutral";
+  const queuedNextCards = room?.next_my_cartellas ?? [];
   const sessionPanelId = room ? `game-session-panel-${room.id}` : "game-session-panel";
   const nowPlayingPanelId = room ? `now-playing-panel-${room.id}` : "now-playing-panel";
   const callerLockedOpen =
@@ -3990,7 +4285,9 @@ export default function App() {
       </article>
     );
   };
-  const isCasinoLaunchView = service === "casino-launch" && Boolean(casinoLaunch);
+  const isCasinoLaunchView =
+    (service === "casino-launch" && Boolean(casinoLaunch)) ||
+    (service === "casino" && activeCasinoGameId === "juicy-fruits-sunshine-rich");
 
   const profileInitials = (profile.user_name.trim().slice(0, 2) || "40").toUpperCase();
   const selectedMethodDraftAccounts = selectedMethod ? adminDraftAccounts[selectedMethod.code] ?? [] : [];
@@ -4079,7 +4376,23 @@ export default function App() {
     });
   };
 
+  const activeCasinoGame = activeCasinoGameId
+    ? (casinoGames.find((g) => g.id === activeCasinoGameId) ?? DEFAULT_CASINO_GAMES.find((g) => g.id === activeCasinoGameId) ?? null)
+    : null;
+  const activeGameHistory = activeCasinoGame
+    ? casinoHistory.filter((row) => row.game_code === activeCasinoGame.code)
+    : [];
+
   return (
+    <WalletProvider
+      balance={wallet.main_balance}
+      bonusBalance={wallet.bonus_balance}
+      currency={wallet.currency || "ETB"}
+      isLoading={loading}
+      transactions={history}
+      onSyncServerBalance={handleSyncServerBalance}
+      onRefreshWallet={loadData}
+    >
     <div className={`fortybingo-app ${isCasinoLaunchView ? "casino-launch-active" : ""} ${drawerOpen ? "drawer-open" : ""}`}>
       {!isCasinoLaunchView && (
         <>
@@ -4132,18 +4445,36 @@ export default function App() {
             </nav>
           </aside>
 
-          <header ref={topHeaderRef} className="top-header">
-            <div className="top-strip">
-              <button
-                className="brand-inline brand-menu-trigger"
-                type="button"
-                aria-expanded={drawerOpen}
-                aria-controls="app-side-drawer"
-                onClick={() => setDrawerOpen((state) => !state)}
-              >
-                <img src="/brand/40bingo-logo.svg" alt="40bingo logo" className="brand-inline-logo" />
-                <span className="brand-inline-text">40bingo</span>
-              </button>
+          <header ref={topHeaderRef} className="top-header !bg-[#0B1221]/92 dark:!bg-[#0B1221]/92 !border-b !border-[#1E2C49]">
+            <div className="top-strip !max-w-5xl !mx-auto">
+              <div className="flex items-center gap-2 min-w-0">
+                {service === "casino" && (
+                  <button
+                    type="button"
+                    aria-label={activeCasinoGame ? "Back to Casino Lobby" : "Back to Home"}
+                    onClick={() => {
+                      if (activeCasinoGame) {
+                        setActiveCasinoGameId(null);
+                      } else {
+                        openService("home");
+                      }
+                    }}
+                    className="h-9 w-9 shrink-0 rounded-xl border border-[#243558] bg-[#131D33] text-slate-100 flex items-center justify-center hover:border-[#F5B82E] transition"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  className="brand-inline brand-menu-trigger"
+                  type="button"
+                  aria-expanded={drawerOpen}
+                  aria-controls="app-side-drawer"
+                  onClick={() => setDrawerOpen((state) => !state)}
+                >
+                  <img src="/brand/40bingo-logo.svg" alt="40bingo logo" className="brand-inline-logo" />
+                  <span className="brand-inline-text">40bingo</span>
+                </button>
+              </div>
               <div className="top-strip-actions">
                 <button
                   className={`theme-toggle ${isDarkMode ? "on" : "off"}`}
@@ -4159,10 +4490,17 @@ export default function App() {
                 <button className="refresh-btn" type="button" aria-label="Refresh dashboard data" onClick={() => void loadData()}>
                   <span className="refresh-btn-text">Refresh</span>
                 </button>
-                <div className="wallet-pill">
-                  <span className="wallet-pill-label">Balance</span>
-                  <span className="wallet-pill-value">{fmtEtb(wallet.main_balance)}</span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalletTab("deposit");
+                    openService("wallet");
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border border-[#F5B82E] bg-[#131D33] px-3 text-xs sm:text-sm font-black text-[#F5B82E] tabular-nums shadow-sm hover:bg-[#1a2744] transition whitespace-nowrap"
+                >
+                  <WalletIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{fmtEtb(wallet.main_balance)}</span>
+                </button>
               </div>
             </div>
           </header>
@@ -4193,53 +4531,25 @@ export default function App() {
         )}
 
         {service === "home" && (
-          <section className="home-landing fade-up">
-            <div className="home-feature-grid">
-              <article className="home-feature-card">
-                <div className="home-feature-top">
-                  <span className="home-feature-icon">01</span>
-                  <h3>Bingo Rooms</h3>
-                </div>
-                <p>Pick your stake, secure a cartella, and move directly into the next active round.</p>
-                <button className="primary-btn" type="button" onClick={() => openService("stakes")}>
-                  Open Rooms
-                </button>
-              </article>
-
-              <article className="home-feature-card">
-                <div className="home-feature-top">
-                  <span className="home-feature-icon">02</span>
-                  <h3>Wallet Center</h3>
-                </div>
-                <p>Manage deposit, withdraw, transfer, and transaction history from one controlled panel.</p>
-                <button className="primary-btn" type="button" onClick={() => openService("wallet")}>
-                  Open Wallet
-                </button>
-              </article>
-
-              <article className="home-feature-card">
-                <div className="home-feature-top">
-                  <span className="home-feature-icon">03</span>
-                  <h3>Live</h3>
-                </div>
-                <p>Follow called numbers in real time and mark your purchased cards during active play.</p>
-                <button className="primary-btn" type="button" onClick={() => openService("game")}>
-                  Open Live
-                </button>
-              </article>
-
-              <article className="home-feature-card">
-                <div className="home-feature-top">
-                  <span className="home-feature-icon">04</span>
-                  <h3>How To Play</h3>
-                </div>
-                <p>Review rules, payout flow, and support guidance before joining your next game.</p>
-                <button className="primary-btn" type="button" onClick={() => openService("how")}>
-                  Open Guide
-                </button>
-              </article>
-            </div>
-          </section>
+          <HomeDashboard
+            stakeOptions={stakeOptionsForRender}
+            casinoGames={casinoGames.length > 0 ? casinoGames : DEFAULT_CASINO_GAMES}
+            currency={wallet.currency || "ETB"}
+            onOpenRooms={() => openService("stakes")}
+            onOpenStake={(opt) => void onOpenStake(opt)}
+            onOpenWallet={(tab) => {
+              if (tab) setWalletTab(tab);
+              openService("wallet");
+            }}
+            onOpenLive={() => openService("game")}
+            onOpenHow={() => openService("how")}
+            onOpenCasinoLobby={() => {
+              setActiveCasinoGameId(null);
+              openService("casino");
+              void refreshCasinoHistory();
+            }}
+            onOpenCasinoGame={handleOpenCasinoGame}
+          />
         )}
 
         {service === "stakes" && (
@@ -4389,8 +4699,15 @@ export default function App() {
                                     : "Off"}
                               </strong>
                             </button>
-                            <button type="button" className="stat-box stat-sound" aria-label="sound">
-                              (( ))
+                            <button
+                              type="button"
+                              className="stat-box stat-sound"
+                              aria-label={soundEnabled ? "Mute call sound" : "Enable call sound"}
+                              aria-pressed={soundEnabled}
+                              onClick={() => setSoundEnabled((prev) => !prev)}
+                            >
+                              <small>Sound</small>
+                              <strong>{soundEnabled ? "On" : "Off"}</strong>
                             </button>
                           </div>
                         </div>
@@ -4477,66 +4794,108 @@ export default function App() {
                     </div>
 
                     <div className="game-actions compact">
-                      <button
-                        className="primary-btn"
-                        type="button"
-                        onClick={() => void onClaimBingo()}
-                        disabled={claimingBingo || room.phase !== "playing" || (!bingoClaimable && !hasPendingMarks)}
-                      >
-                        {claimingBingo ? "Confirming..." : "Bingo"}
-                      </button>
+                      {room.phase === "finished" ? (
+                        <button
+                          className="primary-btn"
+                          type="button"
+                          onClick={() => setResultDismissedRoundKey("")}
+                        >
+                          View Round Result
+                        </button>
+                      ) : (
+                        <button
+                          className="primary-btn"
+                          type="button"
+                          onClick={() => void onClaimBingo()}
+                          disabled={claimingBingo || room.phase !== "playing" || (!bingoClaimable && !hasPendingMarks)}
+                        >
+                          {claimingBingo ? "Confirming..." : "Bingo"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
                 {showResultOverlay && (
-                  <div className={`result-overlay ${myWinnerEntry ? "won" : "lost"}`}>
-                    <div className={`result-modal ${myWinnerEntry ? "won" : "lost"}`}>
-                      <h2>{myWinnerEntry ? "You Won" : "You Lost"}</h2>
-                      <h3>ETB {resultAmount.toFixed(2)}</h3>
-                      <p className="result-subtitle">Payout is split equally between all confirmed winners.</p>
-                      <div className={`result-winners ${winnerEntries.length > 1 ? "stacked" : ""}`}>
-                        {winnerEntries.map((winner) => (
-                          <div
-                            key={`winner-${winner.phone_number}-${winner.cartella_no}`}
-                            className={`result-winner-card ${myWinnerEntry ? "winner-side" : "loser-side"}`}
+                  <div className={`result-overlay ${resultTone}`}>
+                    <div className={`result-modal ${resultTone}`}>
+                      <h2>
+                        {myWinnerEntry ? "You Won" : winnerEntries.length > 0 ? "You Lost" : "Round Complete"}
+                      </h2>
+                      <h3>
+                        {winnerEntries.length > 0 ? `ETB ${resultAmount.toFixed(2)}` : "No Winner"}
+                      </h3>
+                      <p className="result-subtitle">
+                        {winnerEntries.length > 0
+                          ? "Payout is split equally between all confirmed winners."
+                          : "All 75 numbers were called without a valid Bingo claim."}
+                      </p>
+                      {queuedNextCards.length > 0 && (
+                        <p className="result-queued-banner">
+                          Your card{queuedNextCards.length > 1 ? "s" : ""} #{queuedNextCards.join(", #")}{" "}
+                          {queuedNextCards.length > 1 ? "are" : "is"} queued for the next round
+                          {room?.announcement_seconds ? ` — starting in ${room.announcement_seconds}s` : "..."}
+                        </p>
+                      )}
+                      {winnerEntries.length > 0 && (
+                        <div className={`result-winners ${winnerEntries.length > 1 ? "stacked" : ""}`}>
+                          {winnerEntries.map((winner) => (
+                            <div
+                              key={`winner-${winner.phone_number}-${winner.cartella_no}`}
+                              className={`result-winner-card ${myWinnerEntry ? "winner-side" : "loser-side"}`}
+                            >
+                              {(() => {
+                                const winnerLineIndexes = getBingoLineCellIndexes(winner.card, room?.called_numbers ?? []);
+                                return (
+                                  <>
+                              <p>
+                                {winner.user_name} {maskPhone(winner.phone_number)} | Card No. {winner.cartella_no} | ETB {winner.payout.toFixed(2)}
+                              </p>
+                              <article className="bingo-card mini">
+                                <h4>Card No. {winner.card.card_no}</h4>
+                                <div className="letters">
+                                  <span>B</span>
+                                  <span>I</span>
+                                  <span>N</span>
+                                  <span>G</span>
+                                  <span>O</span>
+                                </div>
+                                <div className="grid">
+                                  {winner.card.grid.flat().map((value, idx) => {
+                                    const hit = typeof value === "number" && calledSet.has(value);
+                                    const bingoLine = winnerLineIndexes.has(idx);
+                                    return (
+                                      <div key={`winner-cell-${winner.cartella_no}-${idx}`} className={`cell ${value === "FREE" ? "free" : ""} ${hit ? "marked" : ""} ${bingoLine ? "bingo-line" : ""}`}>
+                                        {value}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </article>
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="result-modal-actions">
+                        {queuedNextCards.length > 0 && (
+                          <button
+                            className="primary-btn"
+                            type="button"
+                            onClick={() => setResultDismissedRoundKey(currentRoundKey)}
                           >
-                            {(() => {
-                              const winnerLineIndexes = getBingoLineCellIndexes(winner.card, room?.called_numbers ?? []);
-                              return (
-                                <>
-                            <p>
-                              {winner.user_name} {maskPhone(winner.phone_number)} | Card No. {winner.cartella_no} | ETB {winner.payout.toFixed(2)}
-                            </p>
-                            <article className="bingo-card mini">
-                              <h4>Card No. {winner.card.card_no}</h4>
-                              <div className="letters">
-                                <span>B</span>
-                                <span>I</span>
-                                <span>N</span>
-                                <span>G</span>
-                                <span>O</span>
-                              </div>
-                              <div className="grid">
-                                {winner.card.grid.flat().map((value, idx) => {
-                                  const hit = typeof value === "number" && calledSet.has(value);
-                                  const bingoLine = winnerLineIndexes.has(idx);
-                                  return (
-                                    <div key={`winner-cell-${winner.cartella_no}-${idx}`} className={`cell ${value === "FREE" ? "free" : ""} ${hit ? "marked" : ""} ${bingoLine ? "bingo-line" : ""}`}>
-                                      {value}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </article>
-                                </>
-                              );
-                            })()}
-                          </div>
-                        ))}
+                            Wait for Next Round
+                          </button>
+                        )}
+                        <button
+                          className={queuedNextCards.length > 0 ? "ghost-btn" : "primary-btn"}
+                          type="button"
+                          onClick={() => openService("stakes")}
+                        >
+                          {queuedNextCards.length > 0 ? "Browse Rooms" : "Play again"}
+                        </button>
                       </div>
-                      <button className="primary-btn" type="button" onClick={() => openService("stakes")}>
-                        Play again
-                      </button>
                     </div>
                   </div>
                 )}
@@ -4546,138 +4905,93 @@ export default function App() {
         )}
 
         {CASINO_ENABLED && service === "casino" && (
-          <section className="panel casino-panel">
-            <div className="casino-top-strip">
-              {casinoTopCategories.map((item) => (
-                <div key={item.id} className="casino-top-item">
-                  <div className="casino-top-icon">{item.icon}</div>
-                  <strong>{item.title}</strong>
-                  <span>{item.subtitle}</span>
-                </div>
-              ))}
-            </div>
-
-            <div className="casino-circle-rail">
-              {casinoCircleGames.map((game) => (
-                <article key={game.id} className="casino-circle-item">
-                  <div className="casino-circle-image-shell">
-                    <img
-                      className="casino-circle-image"
-                      src={game.image_url}
-                      alt={`${game.title} icon`}
-                      loading="lazy"
-                      onError={(event) => {
-                        event.currentTarget.src = fallbackCasinoImage;
-                      }}
-                    />
-                  </div>
-                  <p>{game.title}</p>
-                </article>
-              ))}
-            </div>
-
-            <div className="casino-content-block">
-              <div className="casino-section-heading">
-                <div className="casino-section-label">FEATURED</div>
-                <p className="casino-section-subtitle">Real catalog images from source repo</p>
-              </div>
-              {casinoCatalogNotice && <p className="casino-catalog-note">{casinoCatalogNotice}</p>}
-              <div className="casino-card-grid">
-                {casinoFeaturedGames.map((game) => (
-                  <article
-                    key={game.id}
-                    className={`casino-feature-card ${casinoTapMode && activeCasinoCardId === game.id ? "mobile-open" : ""}`}
-                    onClick={() => handleCasinoCardTap(game.id)}
-                  >
-                    {game.exclusive && <span className="casino-exclusive-badge">Exclusive</span>}
-                    <button
-                      className="casino-star-btn"
-                      type="button"
-                      aria-label={`Favorite ${game.title}`}
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      {"\u2606"}
-                    </button>
-                    <img
-                      className="casino-thumb"
-                      src={game.image_url}
-                      alt={`${game.title} preview`}
-                      loading="lazy"
-                      onError={(event) => {
-                        event.currentTarget.src = fallbackCasinoImage;
-                      }}
-                    />
-                    <div className="casino-card-overlay">
-                      <button
-                        className="casino-play-btn"
-                        type="button"
-                        disabled={casinoLaunchBusyId === game.id}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void handleCasinoPlay(game);
-                        }}
-                      >
-                        {casinoLaunchBusyId === game.id ? "Opening..." : "Open"}
-                      </button>
-                    </div>
-                    <div className="casino-card-title">{game.title}</div>
-                    <div className="casino-card-meta">
-                      Min ETB {game.min_bet.toFixed(0)} - x{game.max_multiplier.toFixed(0)}
-                    </div>
-                  </article>
-                ))}
-              </div>
-
-              <div className="casino-section-heading">
-                <div className="casino-section-label latest">LATEST RELEASES</div>
-                <p className="casino-section-subtitle">Tap game card and open to play with wallet balance</p>
-              </div>
-              <div className="casino-card-grid latest">
-                {casinoLatestGames.map((game) => (
-                  <article
-                    key={game.id}
-                    className={`casino-feature-card latest ${casinoTapMode && activeCasinoCardId === game.id ? "mobile-open" : ""}`}
-                    onClick={() => handleCasinoCardTap(game.id)}
-                  >
-                    <button
-                      className="casino-star-btn"
-                      type="button"
-                      aria-label={`Favorite ${game.title}`}
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      {"\u2606"}
-                    </button>
-                    <img
-                      className="casino-thumb"
-                      src={game.image_url}
-                      alt={`${game.title} preview`}
-                      loading="lazy"
-                      onError={(event) => {
-                        event.currentTarget.src = fallbackCasinoImage;
-                      }}
-                    />
-                    <div className="casino-card-overlay">
-                      <button
-                        className="casino-play-btn"
-                        type="button"
-                        disabled={casinoLaunchBusyId === game.id}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void handleCasinoPlay(game);
-                        }}
-                      >
-                        {casinoLaunchBusyId === game.id ? "Opening..." : "Open"}
-                      </button>
-                    </div>
-                    <div className="casino-card-title">{game.title}</div>
-                    <div className="casino-card-meta">
-                      Min ETB {game.min_bet.toFixed(0)} - x{game.max_multiplier.toFixed(0)}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </div>
-          </section>
+          activeCasinoGame ? (
+            activeCasinoGame.id === "juicy-fruits-sunshine-rich" ? (
+              <JuicyFruitsGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+                onGoHome={() => {
+                  setActiveCasinoGameId(null);
+                  openService("home");
+                }}
+              />
+            ) : activeCasinoGame.id === "crash-aviator" ? (
+              <CrashGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+              />
+            ) : activeCasinoGame.id === "spin-and-win" ? (
+              <SlotsGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+              />
+            ) : activeCasinoGame.id === "roulette-live" ? (
+              <RouletteGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+              />
+            ) : activeCasinoGame.id === "mines" ? (
+              <MinesGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+              />
+            ) : activeCasinoGame.id === "dice-roll" ? (
+              <DiceGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+              />
+            ) : (
+              <PlinkoGame
+                game={activeCasinoGame}
+                history={activeGameHistory}
+                onRoundComplete={() => {
+                  void refreshCasinoHistory();
+                  void refreshHistory();
+                }}
+                onBack={() => setActiveCasinoGameId(null)}
+              />
+            )
+          ) : (
+            <CasinoLobby
+              games={casinoGames.length > 0 ? casinoGames : DEFAULT_CASINO_GAMES}
+              currency={wallet.currency || "ETB"}
+              onPlayGame={handleOpenCasinoGame}
+              onClaimBonus={() => {
+                setWalletTab("deposit");
+                openService("wallet");
+              }}
+            />
+          )
         )}
 
         {CASINO_ENABLED && service === "casino-launch" && (
@@ -4838,7 +5152,9 @@ export default function App() {
                   Amount
                   <input
                     type="number"
-                    min={3}
+                    min={100}
+                    max={50000}
+                    step="0.01"
                     value={withdrawAmount}
                     aria-invalid={Boolean(walletFieldErrors.withdrawAmount)}
                     className={walletFieldErrors.withdrawAmount ? "input-error" : undefined}
@@ -4928,6 +5244,7 @@ export default function App() {
                   <thead>
                     <tr>
                       <th>Type</th>
+                      <th>Game / Round</th>
                       <th>Date</th>
                       <th>Amount</th>
                       <th>Status</th>
@@ -4936,16 +5253,26 @@ export default function App() {
                   <tbody>
                     {history.length === 0 ? (
                       <tr>
-                        <td colSpan={4}>
+                        <td colSpan={5}>
                           <div className="table-empty">No wallet activity yet.</div>
                         </td>
                       </tr>
                     ) : (
-                      history.map((row) => (
-                        <tr key={`wallet-row-${row.type}-${row.created_at}-${row.amount}`}>
+                      history.map((row, idx) => (
+                        <tr key={`wallet-row-${row.type}-${row.created_at}-${row.amount}-${idx}`}>
                           <td>{row.type}</td>
+                          <td className="font-mono text-xs whitespace-nowrap">
+                            {row.game_code || row.round_id ? (
+                              <span>
+                                {row.game_code ?? "—"}
+                                {row.round_id ? ` · ${row.round_id}` : ""}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
                           <td>{fmtDate(row.created_at)}</td>
-                          <td>{row.amount}</td>
+                          <td className="tabular-nums">{row.amount}</td>
                           <td>{row.status}</td>
                         </tr>
                       ))
@@ -5041,14 +5368,39 @@ export default function App() {
                     <button className="secondary-btn" type="button" onClick={clearAdminDepositedFilters}>
                       Clear Filters
                     </button>
-                    <button
-                      className="secondary-btn danger-btn"
-                      type="button"
-                      disabled={adminClearDepositedBusy || adminDepositedRecords.length === 0}
-                      onClick={() => void onClearAdminDepositedRecords()}
-                    >
-                      {adminClearDepositedBusy ? "Clearing..." : adminDepositedDayFilter ? "Clear Day" : "Clear All"}
-                    </button>
+                    {adminClearConfirmOpen ? (
+                      <>
+                        <button
+                          className="secondary-btn danger-btn"
+                          type="button"
+                          disabled={adminClearDepositedBusy || adminDepositedRecords.length === 0}
+                          onClick={() => void onClearAdminDepositedRecords()}
+                        >
+                          {adminClearDepositedBusy
+                            ? "Clearing..."
+                            : adminDepositedDayFilter
+                              ? `Confirm Clear (${adminDepositedDayFilter})`
+                              : "Confirm Clear All"}
+                        </button>
+                        <button
+                          className="secondary-btn"
+                          type="button"
+                          disabled={adminClearDepositedBusy}
+                          onClick={() => setAdminClearConfirmOpen(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="secondary-btn danger-btn"
+                        type="button"
+                        disabled={adminClearDepositedBusy || adminDepositedRecords.length === 0}
+                        onClick={() => setAdminClearConfirmOpen(true)}
+                      >
+                        {adminDepositedDayFilter ? "Clear Day" : "Clear All"}
+                      </button>
+                    )}
                   </div>
                   <div className="admin-deposited-summary">
                     <strong>Total (Filtered): {fmtEtb(filteredAdminDepositedTotal)}</strong>
@@ -5219,13 +5571,13 @@ export default function App() {
                                       <button
                                         className="primary-btn"
                                         type="button"
-                                        disabled={working || !payoutRef.trim()}
+                                        disabled={working || payoutRef.trim().length < 3}
                                         onClick={async () => {
                                           setWorking(true);
                                           setError("");
                                           try {
-                                            if (!payoutRef.trim()) {
-                                              throw new Error("Enter bank transfer reference before marking paid.");
+                                            if (payoutRef.trim().length < 3) {
+                                              throw new Error("Enter at least 3 characters for bank transfer reference before marking paid.");
                                             }
                                             const res = await markPaidAdminWithdrawRequest(item.id, {
                                               payout_reference: payoutRef.trim(),
@@ -5591,5 +5943,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </WalletProvider>
   );
 }

@@ -13,6 +13,7 @@ import type {
   TransactionRecord,
   UserProfile,
   Wallet,
+  WinNotification,
   WithdrawTicket,
 } from "./types";
 
@@ -26,20 +27,28 @@ const normalizedRuntimeApiBase = runtimeApiBase ? runtimeApiBase.replace(/\/+$/,
 const envApiBase = (import.meta.env.VITE_API_BASE as string | undefined)?.trim();
 const normalizedEnvApiBase = envApiBase ? envApiBase.replace(/\/+$/, "") : "";
 
-const LOCAL_HOST_PATTERN =
-  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|::1)$|^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/;
-
 const inferApiBase = () => {
-  const { protocol, hostname } = window.location;
-  if (LOCAL_HOST_PATTERN.test(hostname) || hostname.endsWith(".local")) {
+  const { protocol, hostname, port } = window.location;
+  if (port === "5188") {
     return `${protocol}//${hostname}:8012`;
   }
-  const baseHost = hostname.replace(/^www\./, "");
-  const apiHost = baseHost.startsWith("api.") ? baseHost : `api.${baseHost}`;
-  return `${protocol}//${apiHost}`;
+  return "";
 };
 
-const API_BASE = normalizedRuntimeApiBase || normalizedEnvApiBase || inferApiBase();
+const isSameOriginFullStackHost = (() => {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "[::1]" ||
+    host.endsWith(".run.app")
+  );
+})();
+
+const API_BASE = isSameOriginFullStackHost
+  ? ""
+  : normalizedRuntimeApiBase || normalizedEnvApiBase || inferApiBase();
 const TOKEN_KEY = "40bingo_token";
 const LEGACY_TOKEN_KEY = "ethio_bingo_token";
 const REQUEST_TIMEOUT_MS = 12000;
@@ -73,11 +82,35 @@ export function isApiRequestError(error: unknown): error is ApiRequestError {
   return error instanceof ApiRequestError;
 }
 
+function readStorageItem(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageItem(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function removeStorageItem(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const tokenFromStorage =
-  window.localStorage.getItem(TOKEN_KEY) ?? window.localStorage.getItem(LEGACY_TOKEN_KEY) ?? "";
-if (tokenFromStorage && !window.localStorage.getItem(TOKEN_KEY)) {
-  window.localStorage.setItem(TOKEN_KEY, tokenFromStorage);
-  window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+  readStorageItem(TOKEN_KEY) ?? readStorageItem(LEGACY_TOKEN_KEY) ?? "";
+if (tokenFromStorage && !readStorageItem(TOKEN_KEY)) {
+  writeStorageItem(TOKEN_KEY, tokenFromStorage);
+  removeStorageItem(LEGACY_TOKEN_KEY);
 }
 let authToken = tokenFromStorage;
 let authRecoveryPromise: Promise<boolean> | null = null;
@@ -91,13 +124,11 @@ export function setAuthToken(token: string | null) {
   authToken = token ?? "";
   if (authToken) {
     authExpiredTokenNotified = "";
-  }
-  if (authToken) {
-    window.localStorage.setItem(TOKEN_KEY, authToken);
-    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    writeStorageItem(TOKEN_KEY, authToken);
+    removeStorageItem(LEGACY_TOKEN_KEY);
   } else {
-    window.localStorage.removeItem(TOKEN_KEY);
-    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    removeStorageItem(TOKEN_KEY);
+    removeStorageItem(LEGACY_TOKEN_KEY);
   }
 }
 
@@ -165,6 +196,7 @@ async function performFetch(
     return await fetch(`${API_BASE}${path}`, {
       ...options,
       headers,
+      credentials: options?.credentials ?? "same-origin",
       cache: options?.cache ?? "no-store",
       signal: controller.signal,
     });
@@ -243,12 +275,21 @@ async function request<T>(
       retryableMethod &&
       (message.includes("timed out") || message.includes("network error") || message.includes("offline"));
     if (canRetryTransport) {
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
       return request<T>(path, options, authRetryAttempt, transportRetryAttempt + 1);
     }
     throw err;
   }
 
   if (!response.ok) {
+    if (
+      (response.status === 502 || response.status === 503 || response.status === 504) &&
+      isRetrySafeMethod(options?.method) &&
+      transportRetryAttempt < getTransportRetryLimitForPath(path)
+    ) {
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      return request<T>(path, options, authRetryAttempt, transportRetryAttempt + 1);
+    }
     if (response.status === 401) {
       const canRecoverSession =
         authRetryAttempt < AUTH_RECOVERY_RETRY_LIMIT && !isAuthEndpointPath(path) && Boolean(authToken);
@@ -260,18 +301,23 @@ async function request<T>(
       }
       notifyAuthExpired();
     }
-    const errorBody = await response.json().catch(() => ({}));
-    let detail = "Request failed";
+    const errorBody = (await response.json().catch(() => ({}))) as { detail?: unknown; error?: unknown };
+    let detail =
+      response.status === 502 || response.status === 503 || response.status === 504
+        ? "Server is warming up. Please try again in a moment."
+        : "Request failed";
     if (typeof errorBody.detail === "string") {
       detail = errorBody.detail;
+    } else if (typeof errorBody.error === "string") {
+      detail = errorBody.error;
     } else if (Array.isArray(errorBody.detail) && errorBody.detail.length > 0) {
       const first = errorBody.detail[0] as { loc?: Array<string | number>; msg?: string };
-      const path =
+      const errPath =
         Array.isArray(first?.loc) && first.loc.length
           ? first.loc.filter((part) => part !== "body").join(".")
           : "";
       if (typeof first?.msg === "string") {
-        detail = path ? `${path}: ${first.msg}` : first.msg;
+        detail = errPath ? `${errPath}: ${first.msg}` : first.msg;
       }
     }
     throw new ApiRequestError(detail, response.status, errorBody?.detail ?? null);
@@ -479,4 +525,123 @@ export function claimBingo(roomId: string, cartellaNo?: number) {
     body: JSON.stringify({ room_id: roomId, cartella_no: cartellaNo }),
   });
 }
+
+export function ackWinNotifications(ids: string[]) {
+  return request<{ win_notifications: WinNotification[] }>("/api/notifications/ack", {
+    method: "POST",
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function subscribeToRoomStream(
+  roomId: string,
+  onSync: (payload: RoomSyncResponse) => void,
+  onStatus?: (connected: boolean) => void,
+): () => void {
+  let closed = false;
+  let controller: AbortController | null = null;
+  let reconnectTimer: number | null = null;
+  let backoffMs = 1000;
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    onStatus?.(false);
+    const delay = backoffMs;
+    backoffMs = Math.min(backoffMs * 2, 8000);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, delay);
+  };
+
+  const connect = async () => {
+    if (closed || !authToken || !roomId) return;
+    controller = new AbortController();
+    try {
+      const response = await fetch(`${API_BASE}/api/game/stream/${encodeURIComponent(roomId)}`, {
+        method: "GET",
+        headers: {
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+
+      if (response.status === 401) {
+        onStatus?.(false);
+        notifyAuthExpired();
+        return;
+      }
+
+      if (!response.ok || !response.body) {
+        scheduleReconnect();
+        return;
+      }
+
+      backoffMs = 1000;
+      onStatus?.(true);
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundaryIndex = buffer.indexOf("\n\n");
+        while (boundaryIndex !== -1) {
+          const rawEvent = buffer.slice(0, boundaryIndex);
+          buffer = buffer.slice(boundaryIndex + 2);
+          boundaryIndex = buffer.indexOf("\n\n");
+
+          if (!rawEvent.trim()) continue;
+          let eventType = "message";
+          const dataLines: string[] = [];
+          for (const line of rawEvent.split("\n")) {
+            if (line.startsWith(":")) continue;
+            if (line.startsWith("event:")) {
+              eventType = line.slice("event:".length).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice("data:".length).trimStart());
+            }
+          }
+          if (dataLines.length > 0 && (eventType === "room" || eventType === "message")) {
+            try {
+              const parsed = JSON.parse(dataLines.join("\n")) as RoomSyncResponse;
+              if (parsed?.room) {
+                onSync(parsed);
+              }
+            } catch {
+              // ignore malformed chunk
+            }
+          }
+        }
+      }
+
+      if (!closed) {
+        scheduleReconnect();
+      }
+    } catch (err) {
+      if (closed || (err instanceof DOMException && err.name === "AbortError")) return;
+      scheduleReconnect();
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    controller?.abort();
+    controller = null;
+    onStatus?.(false);
+  };
+}
+
 

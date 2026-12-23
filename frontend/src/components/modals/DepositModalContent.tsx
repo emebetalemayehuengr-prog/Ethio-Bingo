@@ -136,6 +136,8 @@ export default function DepositModalContent({
               <input
                 type="number"
                 min={1}
+                max={20000}
+                step="0.01"
                 value={depositAmount}
                 aria-invalid={Boolean(fieldErrors.depositAmount)}
                 className={fieldErrors.depositAmount ? "input-error" : undefined}
